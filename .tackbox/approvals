@@ -1,0 +1,2 @@
+src/mcp_plinth/waits.py#_finish: no-report: a finished wait must not be lost over its extras; the failure is its enrichment_error
+src/mcp_plinth/waits.py#_watch: no-report: retried up to max_poll_failures, then ends the wait as its error; the snapshot has the count and the last failure, the log has all

@@ -214,7 +214,7 @@ async def _watch(
         try:
             seen: Poll = await invoke(poll)
         except Exception as exc:  # noqa: BLE001 - a detached task has nowhere to raise
-            # no-report: retried up to max_poll_failures, then ends the wait as its error; every failure is in the snapshot
+            # no-report: retried up to max_poll_failures, then ends the wait as its error; the snapshot has the count and the last failure, the log has all
             failed_in_a_row += 1
             error = _explain(wait, "poll failed", exc)
             wait.missed(error)
