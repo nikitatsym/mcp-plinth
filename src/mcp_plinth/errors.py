@@ -34,7 +34,7 @@ _URL = re.compile(
     """
 )
 _RELATIVE_QUERY = re.compile(r"(/[^\s?,'\"<>]*)\?[^\s,'\"<>]*?(?=:?(?:[\s,'\"<>]|$))")
-_AUTHORIZATION = re.compile(r"(?i)(authorization\s*[:=]\s*)(?:bearer|basic)\s+[^\s,;]+")
+_AUTHORIZATION = re.compile(r"(?i)(authorization\s*[:=]\s*)(?:bearer|basic|token)\s+[^\s,;]+")
 _SECRET_VALUE = re.compile(
     r"""(?ix)
     (["']?(?:authorization|token|api[_-]?key|client[_-]?secret|access[_-]?secret|
@@ -55,9 +55,17 @@ def redact(text: str) -> str:
 def error_text(exc: Exception) -> str:
     """`exc` as the caller may see it: redacted, and only the type if it is a crash."""
     if isinstance(exc, httpx2.RequestError | httpx2.HTTPStatusError):
-        request = exc.request
         cause = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
-        return redact(f"{request.method} {request.url.path} failed: {cause}")
+        return redact(f"{_request_line(exc)} failed: {cause}")
     if isinstance(exc, EXPECTED):
         return redact(str(exc))
     return f"unexpected {type(exc).__name__}, see the server log"
+
+
+def _request_line(exc: httpx2.HTTPError) -> str:
+    try:
+        request = exc.request
+    except RuntimeError:
+        # no-report: httpx2 raises this when the error was made without a request; the failure itself is reported
+        return "request"
+    return f"{request.method} {request.url.path}"

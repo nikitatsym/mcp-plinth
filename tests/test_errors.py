@@ -15,6 +15,10 @@ def refused(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ConnectError("refused by https://bot:hunter2@api.example.com:8443/v1?key=hunter2")
 
 
+def offline() -> None:
+    raise httpx2.ConnectError("offline")
+
+
 def unauthorized() -> None:
     raise APIError(401, "GET", "/v1/notes?access_token=hunter2", {"token": "hunter2"})
 
@@ -37,6 +41,7 @@ FAILURES = [
         unreachable,
         "GET /v1/notes failed: ConnectError: refused by https://api.example.com:8443/v1",
     ),
+    (offline, "request failed: ConnectError: offline"),
     (invalid, "password: <redacted> is too short"),
     (deliberate, "Authorization: <redacted> was refused"),
 ]
@@ -121,6 +126,7 @@ async def test_result_that_is_not_json_is_an_error() -> None:
         ("api_key=abc", "api_key=<redacted>"),
         ('{"client_secret": "a b", "id": 1}', '{"client_secret": <redacted>, "id": 1}'),
         ("authorization: Basic abc", "authorization: <redacted>"),
+        ("Authorization: token abc, then", "Authorization: <redacted>, then"),
         ("nothing to hide: 1/2", "nothing to hide: 1/2"),
     ],
 )
