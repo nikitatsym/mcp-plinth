@@ -99,7 +99,9 @@ class Catalog:
                 "hint": "Pass params={'op': '<OpName>'} to get the full JSON Schema.",
             }
         operation = self.find(op)
-        return {"description": operation.doc} | params_schema(operation.params)
+        schema = params_schema(operation.params)
+        schema.pop("description", None)  # of the model, not of the operation
+        return {"description": operation.doc} | schema
 
 
 def _matches(operation: Operation, needle: str) -> bool:

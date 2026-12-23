@@ -1,14 +1,14 @@
 """A registry that would mislead a caller does not become a server; help and schema tell the rest."""
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from demo_mcp import DemoClient, Settings
 from demo_mcp.operations import read
 from demo_mcp.operations import server as demo
 from pydantic import BaseModel, ConfigDict, Field, create_model
-from support import new_server
+from support import Backend, new_server
 
 from mcp_plinth import ROOT, UNSET, Group, Operation, Unset
 from mcp_plinth.testing import connect
@@ -178,7 +178,6 @@ async def test_help_and_schema_describe_the_same_input() -> None:
             "    state: open or closed.\n"
         ) in text + "\n"
         assert "UNSET" not in text
-        assert "state?: 'watching'|'finished'|'failed'|'expired'|'cancelled'|None)" in text
 
         schema = json.loads(await session.call(read, "schema", {"op": "NoteList"}))
         assert schema == {
@@ -198,6 +197,30 @@ async def test_help_and_schema_describe_the_same_input() -> None:
                 "limit": {"type": "integer", "default": 50},
             },
         }
+
+
+type State = Literal["open", "closed"]
+
+
+class Query(BaseModel):
+    """Generated parameters."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: State | None = None
+
+
+@pytest.mark.anyio
+async def test_the_operation_describes_itself_not_its_model() -> None:
+    server = new_server()
+    group = server.group("one", "One.")
+    server.add(Operation("NoteList", group, "List notes.", Query, print))
+    async with connect(server, Backend()) as session:
+        schema = json.loads(await session.call(group, "schema", {"op": "NoteList"}))
+        assert schema["description"] == "List notes."
+        assert "NoteList(state?: 'open'|'closed'|None) - List notes." in await session.call(
+            group, "help"
+        )
 
 
 @pytest.mark.anyio
