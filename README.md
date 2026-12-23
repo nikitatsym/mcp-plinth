@@ -12,7 +12,9 @@ from typing import Any
 import httpx2
 from pydantic_settings import BaseSettings
 
-from mcp_plinth import ROOT, UNSET, APIError, Server, Unset
+from mcp_plinth import ROOT, UNSET, APIError, Server, Unset, wait_until_done
+
+__all__ = ["NotesClient", "Settings", "client_var", "main", "mcp"]
 
 
 class Settings(BaseSettings):
@@ -35,13 +37,33 @@ class NotesClient:
 
 
 server = Server("notes", settings=Settings, client=NotesClient)
-read = server.group("notes_read", 'Read notes. Start with notes_read(operation="$help").')
+read = server.group(
+    "notes_read",
+    """Read notes. Start with notes_read(operation="$help").
+
+    To wait for an export, call $ExportWait instead of polling.""",
+)
 
 
 @server.op(read)
 def note_list(state: str | Unset = UNSET) -> Any:
     """List notes."""
     return server.get_client().get("/notes", {} if state is UNSET else {"state": state})
+
+
+@server.op(read)
+async def export_wait(export_id: int) -> dict[str, Any]:
+    """Wait for an export to end, for 9 minutes at most, and return it with its log."""
+    client = server.get_client()
+
+    def add_log(export: Any, extras: dict[str, Any]) -> None:
+        extras["log"] = client.get(f"/exports/{export['id']}/log")
+
+    return await wait_until_done(
+        poll=lambda: client.get(f"/exports/{export_id}"),
+        done=lambda export: export["status"] in ("done", "failed"),
+        enrich=add_log,
+    )
 
 
 @server.op(ROOT)
@@ -57,20 +79,47 @@ main = server.main
 
 - **Parameters** are validated before the operation runs, and an unknown one is
   an error. An omitted parameter (`UNSET`), null, `false`, `0` and empty values
-  stay distinct.
+  stay distinct. Types are strict: a string, a number and `true`/`false` are
+  never converted into each other. Dates and string enums come as strings, as
+  JSON has no form of its own for them.
 - **Operations** come from functions, as above, or from data:
   `server.add(Operation(name, group, doc, params_model, run))`.
 - **Errors**: `ValueError`, `APIError`, `httpx2.HTTPError` and `ToolError` reach
   the agent as tool errors with credentials removed. Any other exception is a
   crash, and its text stays in the server log.
 - **Blocking operations** run in a worker thread, async ones on the event loop.
-- **Waits**: `server.waits.start()` polls in the background with retries;
-  `server.add_waits(group)` adds the operations to read, cancel and list waits.
-- **Running**: `main` serves stdio, or streamable HTTP with `--http`.
-- **Hosting**: a process that serves several instances imports `mcp` and sets
-  `client_var` around each request. Clients do not see each other's waits.
+- **Running**: `main` serves stdio, or streamable HTTP with `--http`. HTTP has
+  no authentication and accepts any `Host`: it is meant for a gateway in front
+  that authenticates the callers, so do not expose the port itself.
+- **Hosting**: a process that serves several instances of a server imports the
+  names in `__all__`, one `*Client` among them, and sets `client_var` around
+  each request.
 - **Testing**: `mcp_plinth.testing.connect(server, client)` opens an MCP session
   in the test process.
+
+## Waiting
+
+`wait_until_done` makes one operation out of a wait that takes minutes, such as
+`ExportWait` above. The call is held until `done` accepts the result or the time
+is up. The default of 9 minutes suits a gateway that drops a call after 10. The
+agent gets one of these:
+
+```json
+{"finished": true, "result": {"id": 7, "status": "done"}, "enrichment": {"log": "..."}}
+{"finished": false, "hint": "Not finished in 540 s. Call again with the same parameters to go on.", "result": {"id": 7, "status": "running"}}
+```
+
+- The server remembers nothing between calls. The parameters must therefore
+  identify what is awaited in the service itself; a repeated call then goes on
+  after a restart of the server too.
+- A network failure, a 5xx and a 429 are retried, and the third in a row is
+  raised. Any other failure, a bug included, ends the call at once.
+- `poll_error` appears when the last poll failed or did not answer in time, so
+  `result` may be out of date.
+- A failure of `enrich` does not lose the result: `enrichment_error` describes
+  it, and `enrichment` keeps what was fetched before.
+- Polling stops when the caller goes away. A blocking `poll` that is under way
+  runs to its end in its thread, so give the HTTP client a timeout.
 
 ## Development
 
