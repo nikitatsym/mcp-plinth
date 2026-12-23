@@ -112,7 +112,7 @@ agent gets one of these:
 - The server remembers nothing between calls. The parameters must therefore
   identify what is awaited in the service itself; a repeated call then goes on
   after a restart of the server too.
-- A network failure, a 5xx and a 429 are retried, and the third in a row is
+- A network failure, a 5xx and a 429 are retried for up to a minute, then
   raised. Any other failure, a bug included, ends the call at once.
 - `poll_error` appears when the last poll failed or did not answer in time, so
   `result` may be out of date.

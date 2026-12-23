@@ -16,8 +16,8 @@ from .operation import invoke
 
 _log = logging.getLogger(__name__)
 
-# A longer series is an outage, which the caller should hear about before the limit.
-_MAX_FAILURES = 3
+# Seconds. Enough for a restart of the service; the caller should hear of a longer outage.
+_MAX_OUTAGE = 60.0
 
 _NETWORK = (
     httpx2.TimeoutException,
@@ -46,7 +46,7 @@ async def wait_until_done(
     says why that result may be out of date. `enrichment` has what `enrich` filled in,
     `enrichment_error` why some of it is missing.
 
-    A network failure, a 5xx and a 429 are retried, and the third in a row is raised. Any other
+    A network failure, a 5xx and a 429 are retried for up to a minute, then raised. Any other
     failure is raised at once.
 
     The default limit suits a gateway that drops a call after 10 minutes.
@@ -66,20 +66,22 @@ async def wait_until_done(
 async def _poll(
     answer: dict[str, Any], poll: Callable[[], Any], done: Callable[[Any], bool], interval: float
 ) -> None:
-    failures = 0
+    failing_since: float | None = None
     while True:
         answer["poll_error"] = "no answer before the time ran out"
         try:
             result = await invoke(poll)
         except (APIError, httpx2.HTTPError) as exc:
-            # no-report: only a network failure, a 5xx or a 429 is retried, it is logged and shown as poll_error; the third in a row and anything else is raised
-            failures += 1
-            if failures == _MAX_FAILURES or not _is_transient(exc):
+            # no-report: only a network failure, a 5xx or a 429 is retried, it is logged and shown as poll_error; an outage longer than a minute and anything else is raised
+            now = anyio.current_time()
+            if failing_since is None:
+                failing_since = now
+            if now - failing_since > _MAX_OUTAGE or not _is_transient(exc):
                 raise
             answer["poll_error"] = error_text(exc)
             _log.warning("poll failed, retrying: %s", answer["poll_error"])
         else:
-            failures = 0
+            failing_since = None
             del answer["poll_error"]
             answer["result"] = result
             if done(result):

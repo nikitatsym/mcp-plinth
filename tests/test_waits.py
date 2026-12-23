@@ -147,10 +147,17 @@ async def test_a_transient_failure_is_retried(
     assert "hunter2" not in caplog.text
 
 
-async def test_the_third_transient_failure_in_a_row_is_raised() -> None:
+async def test_a_long_outage_is_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mcp_plinth.waits._MAX_OUTAGE", 0.1)
     poll = Script(RUNNING, BLIP)
     assert await refusal(waiting(poll)) == "API 502 GET /builds/1: bad gateway"
-    assert poll.polls == 4
+    assert poll.polls > 3
+
+
+async def test_an_answer_between_failures_ends_the_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mcp_plinth.waits._MAX_OUTAGE", 0.2)
+    poll = Script(BLIP, RUNNING, BLIP, RUNNING, BLIP, SUCCESS)
+    assert await watch(waiting(poll, interval=0.15)) == {"finished": True, "result": SUCCESS}
 
 
 async def test_an_old_result_says_why_it_is_old() -> None:
