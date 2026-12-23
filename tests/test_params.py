@@ -1,7 +1,9 @@
 """Input is either used as given or refused before the operation runs."""
 
 import json
-from typing import Any
+from datetime import date
+from enum import IntEnum, StrEnum
+from typing import Any, Literal
 
 import pytest
 from demo_mcp import DemoClient, Settings
@@ -11,7 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, create_model
 from support import Backend, new_server
 
-from mcp_plinth import ROOT, Operation
+from mcp_plinth import ROOT, Operation, Server
 from mcp_plinth.testing import connect
 
 pytestmark = pytest.mark.anyio
@@ -61,11 +63,107 @@ async def test_bad_input_is_refused_before_the_call(params: dict[str, Any], mess
     assert backend.calls == []
 
 
+class Level(IntEnum):
+    LOW = 1
+
+
+class Colour(StrEnum):
+    RED = "red"
+
+
+class Item(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    count: int = 0
+    level: Literal[1, 2] = 1
+
+
+def taking(kind: Any) -> tuple[Server[Backend], Backend]:
+    """A server with one parameter of type `kind`, in a function and in a model."""
+    server, backend = new_server(), Backend()
+    group = server.group("bare_read", "Read.")
+
+    def run(arg: Any) -> None:
+        """Take a value."""
+        backend.calls.append(arg)
+
+    run.__annotations__["arg"] = kind
+    server.op(group)(run)
+    server.op(ROOT)(run)
+    model = create_model("TakeParams", __config__=ConfigDict(extra="forbid"), arg=(kind, ...))
+    server.add(Operation("Take", group, "Take a value.", model, run))
+    return server, backend
+
+
+@pytest.mark.parametrize(
+    ("kind", "sent", "path"),
+    [
+        (int, True, ()),
+        (int, "1", ()),
+        (float, True, ()),
+        (float, "1.5", ()),
+        (bool, 0, ()),
+        (bool, "true", ()),
+        (str, 1, ()),
+        (str, False, ()),
+        (int | None, "1", ()),
+        (Literal[1, 2], True, ()),
+        (Literal[1, 2], "1", ()),
+        (Literal[True], 1, ()),
+        (Level, True, ()),
+        (Level, "1", ()),
+        (list[int], [1, True], (1,)),
+        (dict[str, bool], {"on": 1}, ("on",)),
+        (tuple[Literal[1], str], [True, "x"], (0,)),
+        (set[Literal[1, 2]], [True], ()),
+        (list[Item], [{"count": 1}, {"count": "1"}], (1, "count")),
+        (dict[str, list[Item]], {"all": [{"level": True}]}, ("all", 0, "level")),
+    ],
+)
+async def test_a_value_of_another_type_is_refused(
+    kind: Any, sent: Any, path: tuple[int | str, ...]
+) -> None:
+    server, backend = taking(kind)
+    where = ".".join(map(str, ("arg", *path)))
+    async with connect(server, backend) as session:
+        for call in (
+            session.call("bare_read", "Run", {"arg": sent}),
+            session.call("bare_read", "Take", {"arg": sent}),
+            session.tool("run", {"arg": sent}),
+        ):
+            with pytest.raises(ToolError) as raised:
+                await call
+            assert f"  - {where} - Input should" in str(raised.value)
+    assert backend.calls == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "sent", "received"),
+    [
+        (date, "2026-12-23", date(2026, 12, 23)),
+        (Colour, "red", Colour.RED),
+        (Level, 1, Level.LOW),
+        (bool | int, True, True),
+        (float, 2, 2.0),
+        (list[Item], [{"level": 2}], [Item(level=2)]),
+        (dict[str, Any], {"a": [True, 1, "1", None]}, {"a": [True, 1, "1", None]}),
+    ],
+)
+async def test_a_value_in_its_json_form_is_accepted(kind: Any, sent: Any, received: Any) -> None:
+    server, backend = taking(kind)
+    async with connect(server, backend) as session:
+        await session.call("bare_read", "Run", {"arg": sent})
+        await session.call("bare_read", "Take", {"arg": sent})
+        await session.tool("run", {"arg": sent})
+    assert repr(backend.calls) == repr([received] * 3)
+
+
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
         ({"operation": "Received", "count": 1}, "count - Extra inputs are not permitted"),
-        ({"operation": "Received", "params": [1]}, "params - Input should be a valid dictionary"),
+        ({"operation": 1}, "operation - Input should be a valid string"),
+        ({"operation": "Received", "params": [1]}, "params - Input should be an object"),
         ({"operation": "Received", "params": "{"}, "params - Value error"),
         ({"operation": "Recieved"}, "Unknown operation 'Recieved'"),
         ({"operation": "help", "params": {"serach": "x"}}, "serach - Extra inputs"),
@@ -103,3 +201,5 @@ async def test_params_may_come_as_a_json_string() -> None:
     async with connect(demo, DemoClient(settings=Settings())) as session:
         arguments = {"operation": "Received", "params": '{"items": [0]}'}
         assert await session.tool("demo_read", arguments) == '{"items":[0]}'
+        with pytest.raises(ToolError, match="count - Input should be a valid integer"):
+            await session.tool("demo_read", arguments | {"params": '{"count": "0"}'})
