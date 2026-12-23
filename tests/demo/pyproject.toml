@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "demo-mcp"
+version = "0.0.0"
+description = "Server that the tests of mcp-plinth run; it is never published"
+requires-python = ">=3.14"
+dependencies = [
+    "mcp-plinth",
+    "pydantic-settings>=2.16",
+]
+
+[tool.uv.sources]
+mcp-plinth = { workspace = true }

@@ -1,0 +1,212 @@
+"""A registry that would mislead a caller does not become a server; help and schema tell the rest."""
+
+import json
+from typing import Any
+
+import pytest
+from demo_mcp import DemoClient, Settings
+from demo_mcp.operations import read
+from demo_mcp.operations import server as demo
+from pydantic import BaseModel, ConfigDict, Field, create_model
+from support import new_server
+
+from mcp_plinth import ROOT, UNSET, Group, Operation, Unset
+from mcp_plinth.testing import connect
+
+
+def note_get() -> None:
+    """Get a note."""
+
+
+def operation(name: str, group: Group, **config: Any) -> Operation:
+    closed = ConfigDict(extra="forbid")
+    params = create_model("Params", __config__=config.get("config", closed), id=(int, ...))
+    return Operation(name, group, config.get("doc", "Do."), params, print)
+
+
+def test_operation_names_are_unique_across_groups() -> None:
+    server = new_server()
+    one, two = server.group("one", "One."), server.group("two", "Two.")
+    server.op(one)(note_get)
+    for group in (one, two):
+        with pytest.raises(RuntimeError, match="NoteGet is already taken"):
+            server.add(operation("NoteGet", group))
+
+
+@pytest.mark.parametrize("name", ["help", "schema"])
+def test_meta_operations_cannot_be_replaced(name: str) -> None:
+    server = new_server()
+    with pytest.raises(RuntimeError, match="already taken"):
+        server.add(operation(name, server.group("one", "One.")))
+
+
+def test_tool_names_are_unique() -> None:
+    server = new_server()
+    server.group("one", "One.")
+    server.op(ROOT)(note_get)
+    with pytest.raises(RuntimeError, match="one is already taken"):
+        server.group("one", "Again.")
+    with pytest.raises(RuntimeError, match="note_get is already taken"):
+        server.op(ROOT)(note_get)
+    with pytest.raises(RuntimeError, match="note_get is already taken"):
+        server.group("note_get", "A group.")
+    with pytest.raises(RuntimeError, match="one is already taken"):
+        server.add(operation("one", ROOT))
+
+
+@pytest.mark.parametrize(
+    ("doc", "message"),
+    [
+        ("one(operation='NoteGet')", "hardcodes an operation name"),
+        ('one(operation = "help")', "hardcodes an operation name"),
+        ('{"operation": "NoteGet"}', "hardcodes an operation name"),
+        ("Start with NoteGet.", "hardcodes an operation name"),
+        ("one(operation='$NoteGte')", "unknown placeholder: 'NoteGte'"),
+    ],
+)
+def test_wrong_group_description_does_not_build(doc: str, message: str) -> None:
+    server = new_server()
+    server.op(server.group("one", doc))(note_get)
+    with pytest.raises(RuntimeError, match=message):
+        server.build()
+
+
+def test_group_without_operations_does_not_build() -> None:
+    server = new_server()
+    server.group("one", "One.")
+    with pytest.raises(RuntimeError, match="one has no operations"):
+        server.build()
+
+
+def test_group_of_another_server_is_refused() -> None:
+    server, other = new_server(), new_server()
+    server.group("one", "One.")
+    with pytest.raises(RuntimeError, match="not a group of this server"):
+        server.add(operation("NoteGet", other.group("one", "One.")))
+
+
+def test_nothing_is_added_after_build() -> None:
+    server = new_server()
+    group = server.group("one", "One.")
+    server.op(group)(note_get)
+    server.build()
+    with pytest.raises(RuntimeError, match="after build"):
+        server.add(operation("NoteList", group))
+
+
+class Loose(BaseModel):
+    name: str
+
+
+def test_model_that_drops_unknown_fields_is_refused() -> None:
+    server = new_server()
+    group = server.group("one", "One.")
+    with pytest.raises(RuntimeError, match="Params drops unknown fields"):
+        server.add(operation("NoteGet", group, config=ConfigDict()))
+
+    def nested(items: list[Loose]) -> None:
+        """Take nested models."""
+
+    with pytest.raises(RuntimeError, match="Loose drops unknown fields"):
+        server.op(group)(nested)
+
+
+def test_aliased_parameter_is_refused() -> None:
+    server = new_server()
+
+    def aliased(id: int = Field(alias="number")) -> None:
+        """Take an alias."""
+
+    with pytest.raises(RuntimeError, match="alias"):
+        server.op(server.group("one", "One."))(aliased)
+
+
+def test_unset_is_not_a_type_for_model_fields() -> None:
+    with pytest.raises(TypeError, match="model_fields_set"):
+        create_model("Nested", due=(str | Unset, UNSET))
+
+
+def test_function_must_describe_its_input() -> None:
+    server = new_server()
+    group = server.group("one", "One.")
+
+    def open_ended(**fields: int) -> None:
+        """Take anything."""
+
+    def untyped(id) -> None:  # type: ignore[no-untyped-def]
+        """Take an id."""
+
+    def undocumented(id: int) -> None: ...
+
+    for fn, message in (
+        (open_ended, "cannot be told"),
+        (untyped, "'id' has no type"),
+        (undocumented, "no description"),
+    ):
+        with pytest.raises(RuntimeError, match=message):
+            server.op(group)(fn)
+
+
+@pytest.mark.anyio
+async def test_help_and_schema_describe_the_same_input() -> None:
+    async with connect(demo, DemoClient(settings=Settings())) as session:
+        tools = {tool.name: tool for tool in (await session.client.list_tools()).tools}
+        description = tools["demo_read"].description or ""
+        assert description.splitlines()[-2:] == [
+            'demo_read(operation="NoteList", params={"state": "open"})',
+            'demo_read(operation="<OpName>", params={...})',
+        ]
+        assert "$" not in description
+        assert tools["demo_read"].input_schema == {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["operation"],
+            "properties": {
+                "operation": {"type": "string"},
+                "params": {
+                    "anyOf": [{"type": "object", "additionalProperties": True}, {"type": "null"}],
+                    "default": None,
+                    "description": "Parameters of the operation.",
+                },
+            },
+        }
+
+        text = await session.call(read, "help")
+        assert (
+            "  NoteList(state?: str|None, pinned?: bool|None, page?: int|None, "
+            "labels?: list[str]|None, limit?: int=50) - List notes.\n"
+            "    state: open or closed.\n"
+        ) in text + "\n"
+        assert "UNSET" not in text
+        assert "state?: 'watching'|'finished'|'failed'|'expired'|'cancelled'|None)" in text
+
+        schema = json.loads(await session.call(read, "schema", {"op": "NoteList"}))
+        assert schema == {
+            "description": "List notes.",
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "state": {
+                    "anyOf": [{"type": "string"}, {"type": "null"}],
+                    "description": "open or closed.",
+                },
+                "pinned": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+                "page": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                "labels": {
+                    "anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "null"}]
+                },
+                "limit": {"type": "integer", "default": 50},
+            },
+        }
+
+
+@pytest.mark.anyio
+async def test_help_search_points_to_other_groups() -> None:
+    async with connect(demo, DemoClient(settings=Settings())) as session:
+        found = await session.call(read, "help", {"search": "note"})
+        assert "NoteList(" in found
+        assert "BuildWait(" not in found
+        assert "Also matching in other groups: demo_write: NoteCreate" in found
+
+        elsewhere = await session.call(read, "help", {"search": "note_create"})
+        assert "Found in other groups: demo_write: NoteCreate" in elsewhere

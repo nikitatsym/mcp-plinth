@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-plinth"
+version = "0.1.0"
+description = "Common core for MCP servers: many operations behind a few tools, strict parameters, help and schema, error boundary, waits"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.14"
+dependencies = [
+    "httpx>=0.28",
+    "mcp>=2.2,<3",
+    "pydantic>=2.12",
+]
+keywords = ["mcp", "model-context-protocol", "server", "ai", "agents"]
+
+[project.urls]
+Homepage = "https://github.com/nikitatsym/mcp-plinth"
+Repository = "https://github.com/nikitatsym/mcp-plinth"
+
+[dependency-groups]
+dev = [
+    "demo-mcp",
+    "mypy>=2.5",
+    "pytest>=9.2",
+    "ruff==0.17.8",
+]
+
+[tool.uv.sources]
+demo-mcp = { workspace = true }
+
+[tool.uv.workspace]
+members = ["tests/demo"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/README.md", "/LICENSE"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+files = ["src/", "tests/", "dev.py"]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests"]
