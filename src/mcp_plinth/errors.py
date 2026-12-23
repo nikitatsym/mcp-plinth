@@ -3,7 +3,7 @@
 import re
 from typing import Any
 
-import httpx
+import httpx2
 from mcp.server.mcpserver.exceptions import ToolError
 
 
@@ -19,7 +19,7 @@ class APIError(Exception):
 
 
 # Failures a caller can act on. Anything else is a crash, and its text stays in the server log.
-EXPECTED: tuple[type[Exception], ...] = (ValueError, APIError, httpx.HTTPError, ToolError)
+EXPECTED: tuple[type[Exception], ...] = (ValueError, APIError, httpx2.HTTPError, ToolError)
 
 # Keeps scheme, host, numeric port and path; user info, query and fragment go.
 _URL = re.compile(
@@ -54,7 +54,7 @@ def redact(text: str) -> str:
 
 def error_text(exc: Exception) -> str:
     """`exc` as the caller may see it: redacted, and only the type if it is a crash."""
-    if isinstance(exc, httpx.RequestError | httpx.HTTPStatusError):
+    if isinstance(exc, httpx2.RequestError | httpx2.HTTPStatusError):
         request = exc.request
         cause = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
         return redact(f"{request.method} {request.url.path} failed: {cause}")

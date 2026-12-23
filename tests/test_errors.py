@@ -2,7 +2,7 @@
 
 import logging
 
-import httpx
+import httpx2
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from support import Backend, new_server
@@ -11,8 +11,8 @@ from mcp_plinth import ROOT, APIError, redact
 from mcp_plinth.testing import connect
 
 
-def refused(request: httpx.Request) -> httpx.Response:
-    raise httpx.ConnectError("refused by https://bot:hunter2@api.example.com:8443/v1?key=hunter2")
+def refused(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ConnectError("refused by https://bot:hunter2@api.example.com:8443/v1?key=hunter2")
 
 
 def unauthorized() -> None:
@@ -20,7 +20,7 @@ def unauthorized() -> None:
 
 
 def unreachable() -> None:
-    httpx.Client(transport=httpx.MockTransport(refused)).get("https://api.example.com/v1/notes?q=hunter2")
+    httpx2.Client(transport=httpx2.MockTransport(refused)).get("https://api.example.com/v1/notes?q=hunter2")
 
 
 def invalid() -> None:

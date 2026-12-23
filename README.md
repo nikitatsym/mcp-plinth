@@ -9,7 +9,7 @@ the agent.
 ```python
 from typing import Any
 
-import httpx
+import httpx2
 from pydantic_settings import BaseSettings
 
 from mcp_plinth import ROOT, UNSET, APIError, Server, Unset
@@ -21,7 +21,7 @@ class Settings(BaseSettings):
 
 class NotesClient:
     def __init__(self, *, settings: Settings) -> None:
-        self.http = httpx.Client(base_url=settings.notes_url)
+        self.http = httpx2.Client(base_url=settings.notes_url)
 
     def get(self, path: str, query: dict[str, Any] | None = None) -> Any:
         response = self.http.get(path, params=query)
@@ -60,7 +60,7 @@ main = server.main
   stay distinct.
 - **Operations** come from functions, as above, or from data:
   `server.add(Operation(name, group, doc, params_model, run))`.
-- **Errors**: `ValueError`, `APIError`, `httpx.HTTPError` and `ToolError` reach
+- **Errors**: `ValueError`, `APIError`, `httpx2.HTTPError` and `ToolError` reach
   the agent as tool errors with credentials removed. Any other exception is a
   crash, and its text stays in the server log.
 - **Blocking operations** run in a worker thread, async ones on the event loop.
