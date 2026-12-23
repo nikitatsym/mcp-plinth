@@ -5,14 +5,14 @@ import inspect
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Annotated, Any, Protocol
+from typing import Any, Protocol
 
 import pydantic_core
 from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ContentBlock, TextContent, Tool
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .catalog import SCHEMA_HINT, Catalog
 from .errors import EXPECTED, error_text
@@ -153,11 +153,8 @@ class _GroupCall(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     operation: str
-    # Claude Desktop hides an `anyOf` with null from the model, which then sends a JSON string.
-    params: Annotated[
-        dict[str, Any] | None,
-        BeforeValidator(lambda v: pydantic_core.from_json(v) if isinstance(v, str) else v),
-    ] = Field(None, description="Parameters of the operation.")
+    # Not nullable: Claude Desktop hides the type of `X | None`, and the model then sends a string.
+    params: dict[str, Any] = Field({}, description="Parameters of the operation.")
 
 
 def _group_tool(group: Group, catalog: Catalog) -> _Tool:
@@ -165,7 +162,7 @@ def _group_tool(group: Group, catalog: Catalog) -> _Tool:
         hint = "Parameters of the operation go inside 'params'."
         request = bind(group.name, _GroupCall, arguments, hint)
         operation = catalog.find(request["operation"])
-        name, params = operation.name, request["params"] or {}
+        name, params = operation.name, request["params"]
         return await invoke(
             operation.run, **bind(name, operation.params, params, SCHEMA_HINT.format(name))
         )

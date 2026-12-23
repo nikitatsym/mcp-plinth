@@ -80,8 +80,9 @@ main = server.main
 - **Parameters** are validated before the operation runs, and an unknown one is
   an error. An omitted parameter (`UNSET`), null, `false`, `0` and empty values
   stay distinct. Types are strict: a string, a number and `true`/`false` are
-  never converted into each other. Dates and string enums come as strings, as
-  JSON has no form of its own for them.
+  never converted into each other, except that Pydantic takes `true` for 1 in a
+  numeric `Literal` or enum. Dates and string enums come as strings, as JSON has
+  no form of its own for them.
 - **Operations** come from functions, as above, or from data:
   `server.add(Operation(name, group, doc, params_model, run))`.
 - **Errors**: `ValueError`, `APIError`, `httpx2.HTTPError` and `ToolError` reach

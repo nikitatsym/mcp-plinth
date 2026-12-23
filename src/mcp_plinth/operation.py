@@ -5,7 +5,7 @@ import functools
 import inspect
 import operator
 import typing
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Annotated, Any, Final, Never
@@ -103,48 +103,14 @@ def bind(owner: str, model: type[BaseModel], raw: dict[str, Any], hint: str) -> 
     try:
         validated = model.model_validate_json(to_json(raw), strict=True)
     except ValidationError as exc:
-        errors = [(error["loc"], error["msg"], error["input"]) for error in exc.errors()]
-        raise ValueError(_refusal(owner, errors, hint)) from exc
-    values = validated.model_dump(by_alias=True, exclude_unset=True, warnings=False)
-    if errors := list(_misread_booleans(raw, values)):
-        raise ValueError(_refusal(owner, errors, hint))
+        lines = [f"Invalid params for {owner}:"]
+        for error in exc.errors():
+            where = ".".join(str(part) for part in error["loc"]) or "params"
+            got = repr(error["input"])
+            got = got if len(got) <= 80 else f"{got[:77]}..."
+            lines.append(f"  - {where} - {error['msg']} (got {got})")
+        raise ValueError("\n".join([*lines, hint])) from exc
     return {name: value for name, value in validated if value is not UNSET}
-
-
-type _Path = tuple[int | str, ...]
-
-
-def _refusal(owner: str, errors: list[tuple[_Path, str, Any]], hint: str) -> str:
-    lines = [f"Invalid params for {owner}:"]
-    for path, message, value in errors:
-        got = repr(value)
-        got = got if len(got) <= 80 else f"{got[:77]}..."
-        lines.append(f"  - {'.'.join(map(str, path)) or 'params'} - {message} (got {got})")
-    return "\n".join([*lines, hint])
-
-
-def _misread_booleans(raw: Any, value: Any, path: _Path = ()) -> Iterator[tuple[_Path, str, Any]]:
-    """Where Pydantic took true for 1 or 0 for false: it compares a Literal and an enum by `==`."""
-    if isinstance(value, Enum):
-        value = value.value
-    if isinstance(raw, dict) and isinstance(value, dict):
-        for key, item in value.items():
-            name = str(key.value if isinstance(key, Enum) else key)
-            if name in raw:
-                yield from _misread_booleans(raw[name], item, (*path, name))
-    elif isinstance(raw, list) and isinstance(value, list | tuple):
-        for index, (raw_item, item) in enumerate(zip(raw, value, strict=False)):
-            yield from _misread_booleans(raw_item, item, (*path, index))
-    elif isinstance(raw, list) and isinstance(value, set | frozenset):
-        if {isinstance(item, bool) for item in raw} != {isinstance(item, bool) for item in value}:
-            yield path, "Input should not mix up numbers with true and false", raw
-    elif (
-        isinstance(raw, int | float)
-        and isinstance(value, int | float)
-        and isinstance(raw, bool) != isinstance(value, bool)
-    ):
-        expected = "true or false" if isinstance(value, bool) else "a number"
-        yield path, f"Input should be {expected}", raw
 
 
 async def invoke(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:

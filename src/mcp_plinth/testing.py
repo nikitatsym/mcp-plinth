@@ -23,7 +23,7 @@ class Session:
     ) -> str:
         """The operation's result as text: data is JSON. A failed call raises `ToolError`."""
         name = group if isinstance(group, str) else group.name
-        return await self.tool(name, {"operation": operation, "params": params})
+        return await self.tool(name, {"operation": operation, "params": params or {}})
 
     async def tool(self, name: str, arguments: Mapping[str, Any] | None = None) -> str:
         """The same for a whole tool, such as one registered in `ROOT`."""

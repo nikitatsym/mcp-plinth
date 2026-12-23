@@ -164,8 +164,9 @@ async def test_help_and_schema_describe_the_same_input() -> None:
             "properties": {
                 "operation": {"type": "string"},
                 "params": {
-                    "anyOf": [{"type": "object", "additionalProperties": True}, {"type": "null"}],
-                    "default": None,
+                    "type": "object",
+                    "additionalProperties": True,
+                    "default": {},
                     "description": "Parameters of the operation.",
                 },
             },

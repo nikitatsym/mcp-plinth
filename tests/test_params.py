@@ -107,17 +107,12 @@ def taking(kind: Any) -> tuple[Server[Backend], Backend]:
         (str, 1, ()),
         (str, False, ()),
         (int | None, "1", ()),
-        (Literal[1, 2], True, ()),
         (Literal[1, 2], "1", ()),
-        (Literal[True], 1, ()),
-        (Level, True, ()),
         (Level, "1", ()),
         (list[int], [1, True], (1,)),
         (dict[str, bool], {"on": 1}, ("on",)),
-        (tuple[Literal[1], str], [True, "x"], (0,)),
-        (set[Literal[1, 2]], [True], ()),
         (list[Item], [{"count": 1}, {"count": "1"}], (1, "count")),
-        (dict[str, list[Item]], {"all": [{"level": True}]}, ("all", 0, "level")),
+        (dict[str, list[Item]], {"all": [{"count": True}]}, ("all", 0, "count")),
     ],
 )
 async def test_a_value_of_another_type_is_refused(
@@ -164,7 +159,8 @@ async def test_a_value_in_its_json_form_is_accepted(kind: Any, sent: Any, receiv
         ({"operation": "Received", "count": 1}, "count - Extra inputs are not permitted"),
         ({"operation": 1}, "operation - Input should be a valid string"),
         ({"operation": "Received", "params": [1]}, "params - Input should be an object"),
-        ({"operation": "Received", "params": "{"}, "params - Value error"),
+        ({"operation": "Received", "params": "{}"}, "params - Input should be an object"),
+        ({"operation": "Received", "params": None}, "params - Input should be an object"),
         ({"operation": "Recieved"}, "Unknown operation 'Recieved'"),
         ({"operation": "help", "params": {"serach": "x"}}, "serach - Extra inputs"),
         ({"operation": "schema", "params": {"op": "Nope"}}, "Unknown operation 'Nope'"),
@@ -195,11 +191,3 @@ async def test_omitted_null_and_empty_values_stay_distinct(params: dict[str, Any
         sent = {names[name]: value for name, value in params.items()}
         reply = json.loads(await session.call(read, "NoteList", sent))
         assert reply["sent"] == sent | {"limit": 50}
-
-
-async def test_params_may_come_as_a_json_string() -> None:
-    async with connect(demo, DemoClient(settings=Settings())) as session:
-        arguments = {"operation": "Received", "params": '{"items": [0]}'}
-        assert await session.tool("demo_read", arguments) == '{"items":[0]}'
-        with pytest.raises(ToolError, match="count - Input should be a valid integer"):
-            await session.tool("demo_read", arguments | {"params": '{"count": "0"}'})
