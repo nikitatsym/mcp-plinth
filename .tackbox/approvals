@@ -1,2 +1,3 @@
-src/mcp_plinth/waits.py#_finish: no-report: a finished wait must not be lost over its extras; the failure is its enrichment_error
-src/mcp_plinth/waits.py#_watch: no-report: retried up to max_poll_failures, then ends the wait as its error; the snapshot has the count and the last failure, the log has all
+src/mcp_plinth/errors.py#_request_line: no-report: httpx2 raises this when the error was made without a request; the failure itself is reported
+src/mcp_plinth/waits.py#_enrich: no-report: the result must not be lost over its extras; the failure is logged and returned as enrichment_error
+src/mcp_plinth/waits.py#_poll: no-report: only a network failure, a 5xx or a 429 is retried, it is logged and shown as poll_error; an outage longer than a minute and anything else is raised
