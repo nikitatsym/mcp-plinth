@@ -6,7 +6,6 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Annotated, Any, Protocol
-from weakref import WeakKeyDictionary
 
 import pydantic_core
 from mcp.server.mcpserver import Context, Image, MCPServer
@@ -18,7 +17,6 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from .catalog import SCHEMA_HINT, Catalog
 from .errors import EXPECTED, error_text
 from .operation import ROOT, Group, Operation, bind, from_function, invoke, params_schema
-from .waits import Waits, wait_operations
 
 
 class Client(Protocol):
@@ -44,7 +42,6 @@ class Server[C: Client]:
         self._groups: dict[str, Group] = {}
         self._operations: dict[str, Operation] = {}
         self._root: dict[str, Operation] = {}
-        self._waits: WeakKeyDictionary[C, Waits] = WeakKeyDictionary()
         self._mcp: MCPServer[Any] | None = None
 
     def get_client(self) -> C:
@@ -54,14 +51,6 @@ class Server[C: Client]:
         if self._own_client is None:
             self._own_client = self._new_client()
         return self._own_client
-
-    @property
-    def waits(self) -> Waits:
-        """The waits of the current client. Other clients of this process do not see them."""
-        client = self.get_client()
-        if client not in self._waits:
-            self._waits[client] = Waits()
-        return self._waits[client]
 
     def group(self, name: str, doc: str) -> Group:
         """Add a group: one MCP tool for all operations registered in it.
@@ -98,11 +87,6 @@ class Server[C: Client]:
         if name in self._operations or name in ("help", "schema"):
             raise RuntimeError(f"operation name {name} is already taken")
         self._operations[name] = operation
-
-    def add_waits(self, group: Group) -> None:
-        """Register WaitPoll, WaitCancel and WaitsList, which serve every wait of this server."""
-        for operation in wait_operations(lambda: self.waits, group):
-            self.add(operation)
 
     def build(self) -> MCPServer[Any]:
         """Close the registry and return the SDK server; a wrong group description raises here."""
@@ -169,7 +153,7 @@ class _GroupCall(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     operation: str
-    # Some MCP clients send a nested object as a JSON string.
+    # Claude Desktop hides an `anyOf` with null from the model, which then sends a JSON string.
     params: Annotated[
         dict[str, Any] | None,
         BeforeValidator(lambda v: pydantic_core.from_json(v) if isinstance(v, str) else v),

@@ -1,4 +1,4 @@
-"""What several test modules need: a bare server and a way to serve an app over HTTP."""
+"""What several test modules need: a bare server, a CI service and a way to serve them over HTTP."""
 
 import contextlib
 import socket
@@ -7,6 +7,10 @@ import time
 from collections.abc import Iterator
 
 import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 from starlette.types import ASGIApp
 
 from mcp_plinth import Server
@@ -26,6 +30,22 @@ class Backend:
 
 def new_server() -> Server[Backend]:
     return Server("bare", settings=Settings, client=Backend)
+
+
+class CI:
+    """A service with builds, which outlives the MCP servers that ask it about them."""
+
+    def __init__(self) -> None:
+        self.url = ""
+        self.status = "running"
+        self.polls = 0
+
+    def app(self) -> Starlette:
+        async def build(request: Request) -> JSONResponse:
+            self.polls += 1
+            return JSONResponse({"id": request.path_params["id"], "status": self.status})
+
+        return Starlette(routes=[Route("/builds/{id}", build)])
 
 
 def free_port() -> int:

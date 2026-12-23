@@ -4,18 +4,7 @@ from typing import Any
 
 from pydantic import ConfigDict, Field, create_model
 
-from mcp_plinth import (
-    ROOT,
-    UNSET,
-    Interval,
-    MaxBlock,
-    MaxLifetime,
-    MaxPollFailures,
-    Operation,
-    Poll,
-    Server,
-    Unset,
-)
+from mcp_plinth import ROOT, UNSET, Operation, Server, Unset, wait_until_done
 
 from .client import DemoClient, Settings
 
@@ -63,36 +52,20 @@ async def release() -> None:
 
 
 @server.op(read)
-async def build_wait(
-    build_id: str,
-    interval: Interval = 0.01,
-    max_poll_failures: MaxPollFailures = 3,
-    max_lifetime: MaxLifetime = 60.0,
-    max_block: MaxBlock = 0.0,
-) -> dict[str, Any]:
+async def build_wait(build_id: str, limit: float = 30.0) -> dict[str, Any]:
     """Wait for a build."""
-    client = server.get_client()
 
-    def poll() -> Poll:
-        status = client.build_status(build_id)
-        return Poll(status, status == "success", {"id": build_id, "status": status})
+    def add_log(build: dict[str, Any], extras: dict[str, Any]) -> None:
+        extras["log"] = f"{build['id']} on {server.get_client().name}"
 
-    def enrich(build: dict[str, str], extras: dict[str, Any]) -> None:
-        extras["log"] = f"{build['id']} on {client.name}"
-
-    return await server.waits.start(
-        "build",
-        {"build_id": build_id},
-        poll,
-        enrich,
-        interval=interval,
-        max_poll_failures=max_poll_failures,
-        max_lifetime=max_lifetime,
-        max_block=max_block,
+    return await wait_until_done(
+        poll=lambda: server.get_client().build(build_id),
+        done=lambda build: build["status"] == "success",
+        enrich=add_log,
+        interval=0.02,
+        limit=limit,
     )
 
-
-server.add_waits(read)
 
 # name, group, method, path, description, fields
 TABLE: list[tuple[str, Any, str, str, str, dict[str, Any]]] = [

@@ -11,6 +11,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dependencies = [
+    "anyio>=4.10",
     "httpx2>=2.10",
     "mcp>=2.2,<3",
     "pydantic>=2.12",

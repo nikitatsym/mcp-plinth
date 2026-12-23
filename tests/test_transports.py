@@ -10,13 +10,14 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 
 import anyio
+import httpx2
 import pytest
 from demo_mcp import DemoClient, Settings
 from demo_mcp.operations import read, server, write
 from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters
 from mcp.server.mcpserver.exceptions import ToolError
-from support import free_port
+from support import CI, free_port
 
 from mcp_plinth.testing import Session, connect
 
@@ -26,21 +27,26 @@ COMMAND = [sys.executable, "-m", "demo_mcp"]
 
 
 @asynccontextmanager
-async def over_memory() -> AsyncIterator[Session]:
-    async with connect(server, DemoClient(settings=Settings())) as session:
+async def over_memory(ci_url: str = "") -> AsyncIterator[Session]:
+    async with connect(server, DemoClient(settings=Settings(demo_ci_url=ci_url))) as session:
         yield session
 
 
 @asynccontextmanager
-async def over_stdio() -> AsyncIterator[Session]:
-    async with Client(StdioServerParameters(command=COMMAND[0], args=COMMAND[1:])) as client:
+async def over_stdio(ci_url: str = "") -> AsyncIterator[Session]:
+    process = StdioServerParameters(
+        command=COMMAND[0], args=COMMAND[1:], env={"DEMO_CI_URL": ci_url}
+    )
+    async with Client(process) as client:
         yield Session(client)
 
 
 @contextmanager
-def http_server() -> Iterator[str]:
+def http_server(ci_url: str = "") -> Iterator[str]:
     port = free_port()
-    process = subprocess.Popen([*COMMAND, "--http", "--port", str(port)])
+    process = subprocess.Popen(
+        [*COMMAND, "--http", "--port", str(port)], env=os.environ | {"DEMO_CI_URL": ci_url}
+    )
     try:
         while True:
             assert process.poll() is None, "the server exited"
@@ -55,13 +61,13 @@ def http_server() -> Iterator[str]:
 
 
 @asynccontextmanager
-async def over_http() -> AsyncIterator[Session]:
-    with http_server() as url:
+async def over_http(ci_url: str = "") -> AsyncIterator[Session]:
+    with http_server(ci_url) as url:
         async with Client(url) as client:
             yield Session(client)
 
 
-Transport = Callable[[], AbstractAsyncContextManager[Session]]
+Transport = Callable[..., AbstractAsyncContextManager[Session]]
 
 
 @pytest.fixture(params=[over_memory, over_stdio, over_http])
@@ -107,16 +113,79 @@ async def test_blocking_operation_does_not_hold_the_event_loop(transport: Transp
     assert results == ["true"]
 
 
-async def test_wait_outlives_the_call_that_started_it(transport: Transport) -> None:
-    async with transport() as session:
-        started = json.loads(await session.call(read, "BuildWait", {"build_id": "quick"}))
-        assert (started["state"], started["status"]) == ("watching", "queued")
+async def polled(ci: CI, times: int) -> None:
+    with anyio.fail_after(10):
+        while ci.polls < times:
+            await anyio.sleep(0.01)
 
-        ended = json.loads(
-            await session.call(read, "WaitPoll", {"wait_id": started["wait_id"], "max_block": 5})
-        )
-        assert (ended["state"], ended["status"]) == ("finished", "success")
-        assert ended["enrichment"] == {"log": "quick on own"}
+
+async def polls_stopped(ci: CI) -> None:
+    """Returns after half a second of silence, in which a live wait would poll many times."""
+    with anyio.fail_after(10):
+        seen = -1
+        while ci.polls != seen:
+            seen = ci.polls
+            await anyio.sleep(0.5)
+
+
+async def test_wait_answers_when_the_build_ends(transport: Transport, ci: CI) -> None:
+    async with transport(ci.url) as session, anyio.create_task_group() as tasks:
+
+        async def finish() -> None:
+            await polled(ci, 3)
+            ci.status = "success"
+
+        tasks.start_soon(finish)
+        assert json.loads(await session.call(read, "BuildWait", {"build_id": "7"})) == {
+            "finished": True,
+            "result": {"id": "7", "status": "success"},
+            "enrichment": {"log": "7 on own"},
+        }
+
+
+async def test_polls_stop_when_the_call_is_cancelled(transport: Transport, ci: CI) -> None:
+    async with transport(ci.url) as session:
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(session.call, read, "BuildWait", {"build_id": "7"})
+            await polled(ci, 3)
+            tasks.cancel_scope.cancel()
+        await polls_stopped(ci)
+
+
+async def test_polls_stop_when_the_connection_drops(ci: CI) -> None:
+    """A gateway that gives up closes the connection and says nothing."""
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "demo_read",
+            "arguments": {"operation": "BuildWait", "params": {"build_id": "7"}},
+        },
+    }
+    accept = {"Accept": "application/json, text/event-stream"}
+    with http_server(ci.url) as url:
+        async with httpx2.AsyncClient(headers=accept) as http, anyio.create_task_group() as tasks:
+
+            async def give_up_waiting() -> None:
+                await http.post(url, json=call, timeout=30)
+
+            tasks.start_soon(give_up_waiting)
+            await polled(ci, 3)
+            tasks.cancel_scope.cancel()
+        await polls_stopped(ci)
+
+
+async def test_a_repeated_wait_survives_a_restart_of_the_server(ci: CI) -> None:
+    build = {"build_id": "7", "limit": 0.2}
+    async with over_http(ci.url) as session:
+        answer = json.loads(await session.call(read, "BuildWait", build))
+        assert (answer["finished"], answer["result"]["status"]) == (False, "running")
+
+    ci.status = "success"
+    async with over_http(ci.url) as session:
+        answer = json.loads(await session.call(read, "BuildWait", build))
+        assert (answer["finished"], answer["result"]["status"]) == (True, "success")
 
 
 def test_refuses_to_start_with_a_bad_credential() -> None:

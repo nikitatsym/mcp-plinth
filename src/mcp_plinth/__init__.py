@@ -3,7 +3,7 @@
 from .errors import APIError, error_text, redact
 from .operation import ROOT, UNSET, Group, Operation, Unset
 from .server import Client, Server
-from .waits import Interval, MaxBlock, MaxLifetime, MaxPollFailures, Poll, Waits
+from .waits import wait_until_done
 
 __all__ = [
     "ROOT",
@@ -11,15 +11,10 @@ __all__ = [
     "APIError",
     "Client",
     "Group",
-    "Interval",
-    "MaxBlock",
-    "MaxLifetime",
-    "MaxPollFailures",
     "Operation",
-    "Poll",
     "Server",
     "Unset",
-    "Waits",
     "error_text",
     "redact",
+    "wait_until_done",
 ]
