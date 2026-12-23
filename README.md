@@ -80,9 +80,9 @@ main = server.main
 - **Parameters** are validated before the operation runs, and an unknown one is
   an error. An omitted parameter (`UNSET`), null, `false`, `0` and empty values
   stay distinct. Types are strict: a string, a number and `true`/`false` are
-  never converted into each other, except that Pydantic takes `true` for 1 in a
-  numeric `Literal` or enum. Dates and string enums come as strings, as JSON has
-  no form of its own for them.
+  never converted into each other, except in a `Literal` or an enum, where
+  Pydantic does not tell `true` from 1 and `false` from 0. Dates and string
+  enums come as strings, as JSON has no form of its own for them.
 - **Operations** come from functions, as above, or from data:
   `server.add(Operation(name, group, doc, params_model, run))`.
 - **Errors**: `ValueError`, `APIError`, `httpx2.HTTPError` and `ToolError` reach
@@ -113,14 +113,17 @@ agent gets one of these:
 - The server remembers nothing between calls. The parameters must therefore
   identify what is awaited in the service itself; a repeated call then goes on
   after a restart of the server too.
-- A network failure, a 5xx and a 429 are retried for up to a minute, then
-  raised. Any other failure, a bug included, ends the call at once.
+- A network failure, a 5xx and a 429 of `poll` are retried until they have
+  lasted a minute, then the next one is raised. Any other failure, a bug
+  included, ends the call at once.
 - `poll_error` appears when the last poll failed or did not answer in time, so
   `result` may be out of date.
 - A failure of `enrich` does not lose the result: `enrichment_error` describes
-  it, and `enrichment` keeps what was fetched before.
+  it, and `enrichment` keeps what was fetched before. If the time runs out
+  instead, there is only `enrichment_error`.
 - Polling stops when the caller goes away. A blocking `poll` that is under way
-  runs to its end in its thread, so give the HTTP client a timeout.
+  runs to its end in its thread, so give the HTTP client a timeout. `done` must
+  not block, and an async `poll` or `enrich` must let itself be cancelled.
 
 ## Development
 

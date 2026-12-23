@@ -39,15 +39,16 @@ async def wait_until_done(
 
     `poll` fetches the awaited thing and `enrich` what is worth adding once it is done, such as
     logs: it gets the last result and a dict to fill. Both may be blocking or async. A blocking
-    one is left behind in its thread when the time runs out, so its client needs a timeout.
+    one is left behind in its thread when the time runs out, so its client needs a timeout; an
+    async one must let itself be cancelled. `done` runs on the event loop and must not block.
 
     The answer is `{"finished": true, "result": ...}` or, when the time ran out,
     `{"finished": false, "hint": ..., "result": ...}` with the last result seen. `poll_error`
-    says why that result may be out of date. `enrichment` has what `enrich` filled in,
-    `enrichment_error` why some of it is missing.
+    says why that result may be out of date. `enrichment` has what `enrich` filled in before it
+    ended, `enrichment_error` why some or all of it is missing.
 
-    A network failure, a 5xx and a 429 are retried for up to a minute, then raised. Any other
-    failure is raised at once.
+    A network failure, a 5xx and a 429 of `poll` are retried until they have lasted a minute, then
+    the next one is raised. Any other failure is raised at once.
 
     The default limit suits a gateway that drops a call after 10 minutes.
     """
@@ -93,7 +94,6 @@ async def _poll(
 
 async def _enrich(answer: dict[str, Any], enrich: Callable[[Any, dict[str, Any]], Any]) -> None:
     extras: dict[str, Any] = {}
-    answer["enrichment"] = extras
     answer["enrichment_error"] = "the time ran out; call again with the same parameters"
     try:
         await invoke(enrich, answer["result"], extras)
@@ -104,6 +104,8 @@ async def _enrich(answer: dict[str, Any], enrich: Callable[[Any, dict[str, Any]]
         _log.warning("enrichment failed: %s", answer["enrichment_error"], exc_info=crash)
     else:
         del answer["enrichment_error"]
+    # Not before: a thread left behind when the time ran out still writes to it.
+    answer["enrichment"] = extras
 
 
 def _is_transient(exc: APIError | httpx2.HTTPError) -> bool:
@@ -113,4 +115,4 @@ def _is_transient(exc: APIError | httpx2.HTTPError) -> bool:
         status = exc.response.status_code
     else:
         return isinstance(exc, _NETWORK)
-    return status == 429 or status >= 500
+    return status == 429 or 500 <= status < 600

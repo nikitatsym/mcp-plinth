@@ -42,6 +42,7 @@ TRANSIENT = [
 FINAL = [
     (APIError(404, "GET", "/builds/1", "gone"), "API 404 GET /builds/1: gone"),
     (APIError(200, "GET", "/builds/1", "<html>"), "API 200 GET /builds/1: <html>"),
+    (APIError(600, "GET", "/builds/1", "odd"), "API 600 GET /builds/1: odd"),
     (http_error(404), "GET /builds/1 failed: HTTPStatusError: status 404"),
     (httpx2.UnsupportedProtocol("no scheme"), "UnsupportedProtocol: no scheme"),
     (ValueError("bad build"), "bad build"),
@@ -109,7 +110,9 @@ async def test_a_repeated_call_goes_on_after_the_limit() -> None:
 async def test_the_limit_holds_when_a_poll_or_the_enrichment_hangs() -> None:
     released = threading.Event()
 
-    def in_thread(*_: Any) -> None:
+    def in_thread(*result_and_extras: Any) -> None:
+        if result_and_extras:
+            result_and_extras[1]["log"] = "written while the thread goes on"
         released.wait(10)
 
     async def on_loop(*_: Any) -> None:
@@ -124,7 +127,6 @@ async def test_the_limit_holds_when_a_poll_or_the_enrichment_hangs() -> None:
     late = {
         "finished": True,
         "result": SUCCESS,
-        "enrichment": {},
         "enrichment_error": "the time ran out; call again with the same parameters",
     }
     try:
