@@ -1,5 +1,3 @@
-"""Operations from both sources: functions with `op`, and `Operation`s made from a table."""
-
 from typing import Any
 
 from pydantic import ConfigDict, Field, create_model
@@ -41,7 +39,7 @@ def received(
 
 @server.op(write)
 def hold() -> bool:
-    """Block a thread until Release is called, for 5 seconds at most."""
+    """Block until Release or a 5-second timeout."""
     return server.get_client().released.wait(timeout=5)
 
 

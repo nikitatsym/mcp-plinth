@@ -1,5 +1,3 @@
-"""The demo server over stdio and --http, as its own process, and in memory."""
-
 import json
 import os
 import socket
@@ -120,7 +118,7 @@ async def polled(ci: CI, times: int) -> None:
 
 
 async def polls_stopped(ci: CI) -> None:
-    """Returns after half a second of silence, in which a live wait would poll many times."""
+    """Half a second without a poll is many polling intervals."""
     with anyio.fail_after(10):
         seen = -1
         while ci.polls != seen:
@@ -153,7 +151,7 @@ async def test_polls_stop_when_the_call_is_cancelled(transport: Transport, ci: C
 
 
 async def test_polls_stop_when_the_connection_drops(ci: CI) -> None:
-    """A gateway that gives up closes the connection and says nothing."""
+    """A gateway timeout drops the connection without an MCP cancellation."""
     call = {
         "jsonrpc": "2.0",
         "id": 1,

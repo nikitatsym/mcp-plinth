@@ -1,5 +1,3 @@
-"""A failure reaches the caller as a tool error: with its cause, without secrets."""
-
 import logging
 
 import httpx2

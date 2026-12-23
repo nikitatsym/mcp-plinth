@@ -1,5 +1,3 @@
-"""The operation: a name, a group, a description, a parameter model and a callable."""
-
 import asyncio
 import functools
 import inspect
@@ -35,28 +33,26 @@ class Unset(Enum):
 
 
 UNSET: Final = Unset.UNSET
-"""Default of a parameter the caller may omit: tells an omission from an explicit null."""
+"""Use as a default to tell an omitted parameter from an explicit null."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Group:
-    """One MCP tool that dispatches to its operations. Create it with `Server.group()`."""
+    """An MCP tool, created by `Server.group()`."""
 
     name: str
     doc: str
 
 
 ROOT: Final = Group("root", "")
-"""The group of operations that are MCP tools of their own, under their own names."""
+"""Each operation in this group is a separate MCP tool under its own name."""
 
 
 @dataclass(frozen=True, slots=True)
 class Operation:
-    """What the server needs to know about an operation, wherever it came from.
+    """`run` gets the validated parameters as keyword arguments, defaults included except `UNSET`.
 
-    `run` gets the validated parameters as keyword arguments. One that the caller omitted is
-    passed with its default, or not passed at all if the default is `UNSET`. A blocking `run`
-    is called in a worker thread, an async one on the event loop.
+    A blocking `run` is called in a worker thread, an async one on the event loop.
     """
 
     name: str
@@ -67,7 +63,6 @@ class Operation:
 
 
 def from_function(fn: Callable[..., Any], group: Group) -> Operation:
-    """Describe a function by its name, docstring and signature."""
     source = inspect.unwrap(fn).__name__
     hints = typing.get_type_hints(fn, include_extras=True)
     fields: dict[str, Any] = {}
@@ -97,8 +92,8 @@ def _without_unset(hint: Any) -> Any:
 def bind(owner: str, model: type[BaseModel], raw: dict[str, Any], hint: str) -> dict[str, Any]:
     """Validate `raw` against `model` and return the keyword arguments for the call.
 
-    Types are strict at any depth. The model reads JSON, because only then does strict Pydantic
-    take a date or an enum from a string, their one form there.
+    The model reads JSON, because only then does strict Pydantic take a date or an enum in its
+    JSON form.
     """
     try:
         validated = model.model_validate_json(to_json(raw), strict=True)
@@ -114,7 +109,7 @@ def bind(owner: str, model: type[BaseModel], raw: dict[str, Any], hint: str) -> 
 
 
 async def invoke(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
-    """Call `fn` without holding the event loop; a worker thread inherits the bound client."""
+    """Call `fn` off the event loop if it blocks; the thread inherits the request's client."""
     if inspect.iscoroutinefunction(fn):
         return await fn(*args, **kwargs)
     result = await asyncio.to_thread(fn, *args, **kwargs)

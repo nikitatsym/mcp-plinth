@@ -1,5 +1,3 @@
-"""A registry that would mislead a caller does not become a server; help and schema tell the rest."""
-
 import json
 from typing import Any, Literal
 

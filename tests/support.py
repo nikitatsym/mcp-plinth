@@ -1,5 +1,3 @@
-"""What several test modules need: a bare server, a CI service and a way to serve them over HTTP."""
-
 import contextlib
 import socket
 import threading
@@ -33,7 +31,7 @@ def new_server() -> Server[Backend]:
 
 
 class CI:
-    """A service with builds, which outlives the MCP servers that ask it about them."""
+    """Its build state survives restarts of the MCP server."""
 
     def __init__(self) -> None:
         self.url = ""
@@ -57,7 +55,6 @@ def free_port() -> int:
 
 @contextlib.contextmanager
 def serving(app: ASGIApp) -> Iterator[str]:
-    """Serve `app` from a thread and yield its base URL."""
     port = free_port()
     server = uvicorn.Server(uvicorn.Config(app, port=port, log_level="warning"))
     thread = threading.Thread(target=server.run)

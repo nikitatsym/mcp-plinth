@@ -1,8 +1,4 @@
-"""Waiting for something that takes minutes, within one call.
-
-Nothing is remembered between calls: the service knows the state of what is awaited, so a call
-that ran out of time is repeated, and a restart of this server loses nothing.
-"""
+"""Stateless waits: the service owns the state, so a call can be repeated after a restart."""
 
 import logging
 from collections.abc import Callable
@@ -16,7 +12,7 @@ from .operation import invoke
 
 _log = logging.getLogger(__name__)
 
-# Seconds. Enough for a restart of the service; the caller should hear of a longer outage.
+# Seconds: outlasts a restart of the service, but surfaces a longer outage.
 _MAX_OUTAGE = 60.0
 
 _NETWORK = (
@@ -35,22 +31,20 @@ async def wait_until_done(
     interval: float = 5.0,
     limit: float = 540.0,
 ) -> dict[str, Any]:
-    """Hold the call until `done` accepts what `poll` returned, for `limit` seconds at most.
+    """Poll until `done(result)` or the `limit` in seconds, enrichment included.
 
-    `poll` fetches the awaited thing and `enrich` what is worth adding once it is done, such as
-    logs: it gets the last result and a dict to fill. Both may be blocking or async. A blocking
-    one is left behind in its thread when the time runs out, so its client needs a timeout; an
-    async one must let itself be cancelled. `done` runs on the event loop and must not block.
+    On completion, `enrich(result, extras)` may fill `extras` with more data, such as logs.
+    `poll` and `enrich` may be blocking or async. Blocking calls need their own timeout: their
+    threads may outlive the wait. Async calls must allow cancellation. `done` runs on the event
+    loop and must not block.
 
-    The answer is `{"finished": true, "result": ...}` or, when the time ran out,
-    `{"finished": false, "hint": ..., "result": ...}` with the last result seen. `poll_error`
-    says why that result may be out of date. `enrichment` has what `enrich` filled in before it
-    ended, `enrichment_error` why some or all of it is missing.
+    `finished` says whether `done` succeeded; if not, `hint` tells the caller to call again.
+    `result` is the last successful poll or null, `poll_error` explains a stale or missing one.
+    If `enrich` fails, `enrichment_error` comes with any partial `enrichment`; if it runs out of
+    time, without.
 
-    A network failure, a 5xx and a 429 of `poll` are retried until they have lasted a minute, then
-    the next one is raised. Any other failure is raised at once.
-
-    The default limit suits a gateway that drops a call after 10 minutes.
+    `poll` is retried after a network error, an HTTP 5xx or 429. A successful poll ends the
+    outage; the first failure after a minute of it is raised, and any other failure at once.
     """
     answer: dict[str, Any] = {
         "finished": False,
@@ -104,7 +98,7 @@ async def _enrich(answer: dict[str, Any], enrich: Callable[[Any, dict[str, Any]]
         _log.warning("enrichment failed: %s", answer["enrichment_error"], exc_info=crash)
     else:
         del answer["enrichment_error"]
-    # Not before: a thread left behind when the time ran out still writes to it.
+    # Not earlier: after a timeout the thread may still be writing to extras.
     answer["enrichment"] = extras
 
 

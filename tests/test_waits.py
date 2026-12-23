@@ -1,5 +1,3 @@
-"""One call holds until the end or the limit: what is retried, what is raised, what is kept."""
-
 import json
 import threading
 import time
@@ -23,7 +21,6 @@ HINT = "Not finished in 0.5 s. Call again with the same parameters to go on."
 
 
 def http_error(status: int) -> httpx2.HTTPStatusError:
-    """What `Response.raise_for_status()` raises."""
     request = httpx2.Request("GET", "https://ci.example/builds/1")
     response = httpx2.Response(status, request=request)
     return httpx2.HTTPStatusError(f"status {status}", request=request, response=response)

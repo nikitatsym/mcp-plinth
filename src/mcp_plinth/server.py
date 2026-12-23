@@ -1,5 +1,3 @@
-"""The server: a registry of operations, served as MCP tools for one or several clients."""
-
 import argparse
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
@@ -29,14 +27,14 @@ class ClientFactory[S, C](Protocol):
 
 
 class Server[C: Client]:
-    """Collects operations, then `build()`s the SDK server that answers for them."""
+    """Register operations before calling `build()`."""
 
     def __init__[S](
         self, name: str, *, settings: Callable[[], S], client: ClientFactory[S, C]
     ) -> None:
         self.name = name
         self.client_var: ContextVar[C | None] = ContextVar(f"{name}_client", default=None)
-        """The client of the current request. A host that serves several clients sets it."""
+        """A host that serves several instances sets this for each request."""
         self._new_client: Callable[[], C] = lambda: client(settings=settings())
         self._own_client: C | None = None
         self._groups: dict[str, Group] = {}
@@ -45,7 +43,7 @@ class Server[C: Client]:
         self._mcp: MCPServer[Any] | None = None
 
     def get_client(self) -> C:
-        """The client bound to this request, or the server's own one, made from its settings."""
+        """Return the request's client, or the server's own one."""
         if (bound := self.client_var.get()) is not None:
             return bound
         if self._own_client is None:
@@ -72,12 +70,11 @@ class Server[C: Client]:
         return register
 
     def add(self, operation: Operation) -> None:
-        """Register an operation built from any other source."""
         name, group = operation.name, operation.group
         self._check_open(name)
         if not operation.doc:
             raise RuntimeError(f"operation {name} has no description")
-        params_schema(operation.params)  # refuses a model that a caller could not rely on
+        params_schema(operation.params)  # rejects an unsafe model now, not on the first call
         if group is ROOT:
             self._check_tool_name(name)
             self._root[name] = operation
@@ -89,7 +86,7 @@ class Server[C: Client]:
         self._operations[name] = operation
 
     def build(self) -> MCPServer[Any]:
-        """Close the registry and return the SDK server; a wrong group description raises here."""
+        """Freeze the registry, validate group descriptions and return the SDK server."""
         if self._mcp is None:
             tools = [_root_tool(operation) for operation in self._root.values()]
             tools += [
@@ -115,7 +112,7 @@ class Server[C: Client]:
         return parser
 
     def run(self, args: argparse.Namespace) -> None:
-        """Check the client, then serve. A bad credential raises before anything is served."""
+        """Check the client, then serve."""
         mcp = self.build()
         self.get_client().check()
         if not args.http:
@@ -183,10 +180,7 @@ def _root_tool(operation: Operation) -> _Tool:
 
 
 class _MCP(MCPServer[Any]):
-    """The SDK server, answering for the registry's tools itself.
-
-    A tool registered through the SDK gets an argument model that ignores unknown arguments.
-    """
+    """Dispatches itself, because the SDK's argument models ignore unknown arguments."""
 
     def __init__(self, name: str, tools: Mapping[str, _Tool]) -> None:
         super().__init__(name)
@@ -210,7 +204,6 @@ class _MCP(MCPServer[Any]):
 
 
 def _content(result: Any) -> ContentBlock:
-    """Text and content blocks as they are, data as one-line JSON."""
     if isinstance(result, ContentBlock):
         return result
     if isinstance(result, Image):

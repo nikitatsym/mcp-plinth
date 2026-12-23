@@ -1,5 +1,3 @@
-"""One process, one imported server, two clients: each request is served by its own."""
-
 import contextlib
 import importlib
 import json
@@ -43,8 +41,6 @@ async def assert_isolated(base: str, ci: CI) -> None:
 
 
 async def test_two_clients_bound_per_request(ci: CI) -> None:
-    """The hosting contract: `client_var` is set around each request to a mounted app."""
-
     def mounted(name: str) -> Mount:
         client = DemoClient(settings=Settings(demo_name=name, demo_ci_url=ci.url))
         app = mcp.streamable_http_app(stateless_http=True)

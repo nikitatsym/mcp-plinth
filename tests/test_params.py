@@ -1,5 +1,3 @@
-"""Input is either used as given or refused before the operation runs."""
-
 import json
 from datetime import date
 from enum import IntEnum, StrEnum
@@ -79,7 +77,6 @@ class Item(BaseModel):
 
 
 def taking(kind: Any) -> tuple[Server[Backend], Backend]:
-    """A server with one parameter of type `kind`, in a function and in a model."""
     server, backend = new_server(), Backend()
     group = server.group("bare_read", "Read.")
 

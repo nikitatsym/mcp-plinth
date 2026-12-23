@@ -1,5 +1,3 @@
-"""What a caller learns about a failure, and what it never does."""
-
 import re
 from typing import Any
 
@@ -8,7 +6,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 
 class APIError(Exception):
-    """An error answer of the backend, or a successful one that breaks its contract."""
+    """A backend error, or a successful response that violates the API contract."""
 
     def __init__(self, status: int, method: str, path: str, body: Any) -> None:
         self.status = status
@@ -18,7 +16,7 @@ class APIError(Exception):
         super().__init__(f"API {status} {method} {path}: {body}")
 
 
-# Failures a caller can act on. Anything else is a crash, and its text stays in the server log.
+# Only these may show their message, redacted, to the caller.
 EXPECTED: tuple[type[Exception], ...] = (ValueError, APIError, httpx2.HTTPError, ToolError)
 
 # Keeps scheme, host, numeric port and path; user info, query and fragment go.
@@ -53,7 +51,7 @@ def redact(text: str) -> str:
 
 
 def error_text(exc: Exception) -> str:
-    """`exc` as the caller may see it: redacted, and only the type if it is a crash."""
+    """Redact expected errors; report only the type of unexpected ones."""
     if isinstance(exc, httpx2.RequestError | httpx2.HTTPStatusError):
         cause = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
         return redact(f"{_request_line(exc)} failed: {cause}")

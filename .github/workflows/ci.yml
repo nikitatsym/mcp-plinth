@@ -22,7 +22,6 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: ./dev.py check
 
-  # The servers are listed in dev.py, CONSUMERS.
   consumers:
     needs: [check]
     runs-on: ubuntu-latest
@@ -45,7 +44,6 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      # The next patch after the latest tag; without tags, the version in pyproject.toml.
       - name: Version
         run: |
           latest=$(git tag -l 'v*' --sort=-v:refname | head -1)
@@ -62,7 +60,7 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-      # Tagged before publishing: a failed upload is retried with this build, not a new number.
+      # Tagged before publishing, so that a failed upload is retried with the same version.
       - name: Tag
         run: |
           tag="v$(uv version --short)"

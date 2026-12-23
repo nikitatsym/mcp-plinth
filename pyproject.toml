@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "mcp-plinth"
 version = "0.1.0"
-description = "Common core for MCP servers: many operations behind a few tools, strict parameters, help and schema, error boundary, waits"
+description = "Common core for MCP servers: many operations behind a few tools, strict parameters"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

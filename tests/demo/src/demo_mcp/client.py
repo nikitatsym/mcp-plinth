@@ -14,7 +14,7 @@ class Settings(BaseSettings):
 
 
 class DemoClient:
-    """An in-memory backend, except for the builds, which live in a service of their own."""
+    """Only build requests use HTTP."""
 
     def __init__(self, *, settings: Settings) -> None:
         self.name = settings.demo_name

@@ -1,5 +1,3 @@
-"""What a group tells its caller: the tool description, `help` and `schema`."""
-
 import re
 import string
 import typing
@@ -13,7 +11,7 @@ from .operation import UNSET, Group, Operation, params_schema
 
 SCHEMA_HINT = "Call operation='schema', params={{'op': {0!r}}} for the full JSON Schema."
 
-# An example names an operation as "$Name", which is resolved, or as "<...>", which is generic.
+# Examples use "$Name" for a checked reference or "<...>" for a placeholder.
 _LITERAL_NAME = re.compile(r"""\boperation["']?\s*[=:]\s*["'](?![$<])""")
 
 
@@ -30,8 +28,6 @@ class SchemaParams(BaseModel):
 
 
 class Catalog:
-    """The operations of one group, with `help` and `schema` among them."""
-
     def __init__(self, group: Group, everything: Mapping[str, Operation]) -> None:
         self._group = group
         self._everything = everything

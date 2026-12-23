@@ -1,5 +1,3 @@
-"""The example in the README is a server that works and that mcps-host loads."""
-
 import importlib
 import json
 import re
