@@ -85,6 +85,11 @@ class Server[C: Client]:
             raise RuntimeError(f"operation name {name} is already taken")
         self._operations[name] = operation
 
+    @property
+    def operations(self) -> tuple[Operation, ...]:
+        """The operations registered so far, those in `ROOT` included."""
+        return (*self._root.values(), *self._operations.values())
+
     def build(self) -> MCPServer[Any]:
         """Freeze the registry, validate group descriptions and return the SDK server."""
         if self._mcp is None:

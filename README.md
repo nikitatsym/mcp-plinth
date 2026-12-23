@@ -81,6 +81,7 @@ main = server.main
   Pydantic does not tell `true` from 1 and `false` from 0.
 - **Operations** come from functions, as above, or from data:
   `server.add(Operation(name, group, doc, params_model, run))`.
+  `server.operations` holds all that are registered.
 - **Errors**: `ValueError`, `APIError`, `httpx2.HTTPError` and `ToolError` reach
   the agent with credentials removed. The text of any other exception stays in
   the server log.
@@ -92,7 +93,7 @@ main = server.main
   `__all__`. A host that serves several instances sets `client_var` around each
   request.
 - **Testing**: `mcp_plinth.testing.connect(server, client)` opens an MCP session
-  in the test process.
+  in the test process. Its calls may come from any task or thread.
 
 ## Waiting
 
@@ -108,6 +109,9 @@ default 9 minutes, for a gateway that drops a call after 10. Typical answers:
   that the call can be repeated, even after a restart of the server.
 - `poll` is retried after a network error, an HTTP 5xx or 429, until the outage
   has lasted a minute. Any other failure of `poll` is raised at once.
+- `hint=` takes a function from the last result to another text, or to None for
+  the usual one. It can also add a hint to a finished answer, for instance that
+  there was nothing to wait for.
 - `poll_error` appears when the last poll failed or did not answer in time, so
   `result` may be out of date.
 - If `enrich` fails, the answer keeps `result` and what `enrich` has fetched,

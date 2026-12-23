@@ -28,6 +28,7 @@ async def wait_until_done(
     done: Callable[[Any], bool],
     enrich: Callable[[Any, dict[str, Any]], Any] | None = None,
     *,
+    hint: Callable[[Any], str | None] | None = None,
     interval: float = 5.0,
     limit: float = 540.0,
 ) -> dict[str, Any]:
@@ -39,6 +40,8 @@ async def wait_until_done(
     loop and must not block.
 
     `finished` says whether `done` succeeded; if not, `hint` tells the caller to call again.
+    `hint(result)` may return another text for that, or one to go with a finished answer; None
+    changes nothing. Like `done`, it must not block.
     `result` is the last successful poll or null, `poll_error` explains a stale or missing one.
     If `enrich` fails, `enrichment_error` comes with any partial `enrichment`; if it runs out of
     time, without.
@@ -55,6 +58,8 @@ async def wait_until_done(
         await _poll(answer, poll, done, interval)
         if enrich is not None:
             await _enrich(answer, enrich)
+    if hint is not None and (text := hint(answer["result"])) is not None:
+        answer["hint"] = text
     return answer
 
 

@@ -1,3 +1,5 @@
+import asyncio
+import contextvars
 import json
 import os
 import socket
@@ -10,6 +12,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, context
 import anyio
 import httpx2
 import pytest
+from anyio.from_thread import start_blocking_portal
 from demo_mcp import DemoClient, Settings
 from demo_mcp.operations import read, server, write
 from mcp.client import Client
@@ -92,6 +95,30 @@ async def test_serves_operations_of_both_sources(transport: Transport) -> None:
 
         with pytest.raises(ToolError, match="'NoteCreate' belongs to 'demo_write'"):
             await session.call(read, "NoteCreate", {"title": "x"})
+
+
+def named(name: str) -> DemoClient:
+    return DemoClient(settings=Settings(demo_name=name))
+
+
+async def test_each_session_keeps_its_client_in_any_task() -> None:
+    async with connect(server, named("a")) as a, connect(server, named("b")) as b:
+        for session, name in ((a, "a"), (b, "b")):
+            here = await session.tool("demo_version")
+            # An empty context is that of a task that was not started inside `connect`.
+            elsewhere = asyncio.create_task(
+                session.client.call_tool("demo_version", {}), context=contextvars.Context()
+            )
+            (answer,) = (await elsewhere).content
+            assert here == answer.model_dump()["text"] == f'{{"name":"{name}"}}'
+
+
+def test_a_session_keeps_its_client_in_another_thread() -> None:
+    with (
+        start_blocking_portal() as portal,
+        portal.wrap_async_context_manager(connect(server, named("a"))) as session,
+    ):
+        assert portal.call(session.tool, "demo_version") == '{"name":"a"}'
 
 
 async def test_blocking_operation_does_not_hold_the_event_loop(transport: Transport) -> None:

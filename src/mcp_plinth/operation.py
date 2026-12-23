@@ -143,7 +143,9 @@ def _closed(json_schema: JsonSchemaValue, cls: type[Any] | None) -> JsonSchemaVa
     return json_schema
 
 
+@functools.cache
 def params_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """The JSON Schema of `model`, shared by all callers: do not change it."""
     schema = model.model_json_schema(schema_generator=_ParamsSchema)
     schema.pop("title", None)
     if schema["properties"].keys() != model.model_fields.keys():

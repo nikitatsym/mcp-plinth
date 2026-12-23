@@ -4,7 +4,7 @@ from typing import Any
 
 from mcp.client import Client as MCPClient
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import TextContent
+from mcp.types import CallToolResult, TextContent
 
 from .operation import Group
 from .server import Client, Server
@@ -32,12 +32,28 @@ class Session:
         return text
 
 
+class _BoundClient[C: Client](MCPClient):
+    """Binds the backend client anew for each call.
+
+    An in-process server runs in the context of the caller, which may be another task or thread
+    than the one that connected.
+    """
+
+    def __init__(self, server: Server[C], backend: C | None) -> None:
+        super().__init__(server.build())
+        self._backend_var = server.client_var
+        self._backend = backend
+
+    async def call_tool(self, *args: Any, **kwargs: Any) -> CallToolResult:
+        token = self._backend_var.set(self._backend)
+        try:
+            return await super().call_tool(*args, **kwargs)
+        finally:
+            self._backend_var.reset(token)
+
+
 @asynccontextmanager
 async def connect[C: Client](server: Server[C], client: C | None = None) -> AsyncIterator[Session]:
-    """Open an in-process MCP session with `client` bound to `server`."""
-    token = server.client_var.set(client)
-    try:
-        async with MCPClient(server.build()) as session:
-            yield Session(session)
-    finally:
-        server.client_var.reset(token)
+    """Open an in-process MCP session whose calls use `client`, whatever task or thread makes them."""
+    async with _BoundClient(server, client) as connection:
+        yield Session(connection)

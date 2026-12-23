@@ -68,7 +68,7 @@ def waiting(poll: Callable[[], Any], enrich: Any = None, **options: Any) -> Serv
     @server.op(server.group("bare_read", "Read."))
     async def watch() -> dict[str, Any]:
         """Wait for build 1."""
-        limits = {"interval": 0.01, "limit": 5.0} | options
+        limits: dict[str, Any] = {"interval": 0.01, "limit": 5.0} | options
         return await wait_until_done(
             poll, lambda build: build["status"] == "success", enrich, **limits
         )
@@ -102,6 +102,22 @@ async def test_a_repeated_call_goes_on_after_the_limit() -> None:
     assert time.monotonic() - started < 5, "the interval outweighed the limit"
     poll.steps = [SUCCESS]
     assert await watch(server) == {"finished": True, "result": SUCCESS}
+
+
+async def test_the_server_chooses_the_hint() -> None:
+    def hint(build: dict[str, str] | None) -> str | None:
+        if build is None:
+            return "never answered"
+        return "deployed" if build == SUCCESS else None
+
+    for poll, expected in (
+        (Script(SUCCESS), "deployed"),
+        (Script(BLIP), "never answered"),
+        (Script(RUNNING), HINT),
+    ):
+        answer = await watch(waiting(poll, hint=hint, limit=0.5))
+        assert answer["hint"] == expected
+        assert answer["finished"] is (expected == "deployed")
 
 
 async def test_the_limit_holds_when_a_poll_or_the_enrichment_hangs() -> None:

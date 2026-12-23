@@ -1,14 +1,17 @@
 import json
-from typing import Any, Literal
+from dataclasses import dataclass
+from datetime import date
+from enum import StrEnum
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 import pytest
 from demo_mcp import DemoClient, Settings
 from demo_mcp.operations import read
 from demo_mcp.operations import server as demo
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, create_model, with_config
 from support import Backend, new_server
 
-from mcp_plinth import ROOT, UNSET, Group, Operation, Unset
+from mcp_plinth import ROOT, UNSET, Group, Operation, Server, Unset
 from mcp_plinth.testing import connect
 
 
@@ -220,6 +223,117 @@ async def test_the_operation_describes_itself_not_its_model() -> None:
         assert "NoteList(state?: 'open'|'closed'|None) - List notes." in await session.call(
             group, "help"
         )
+
+
+CLOSED = ConfigDict(extra="forbid")
+
+
+class Colour(StrEnum):
+    RED = "red"
+    BLUE = "blue"
+
+
+class Author(BaseModel):
+    """Who wrote it."""
+
+    model_config = CLOSED
+
+    name: str
+    born: date | None = None
+
+
+class Change(BaseModel):
+    model_config = CLOSED
+
+    path: Annotated[str, Field(description="Where it goes.")]
+    action: Literal["create", "delete"] = "create"
+    colour: Colour = Colour.RED
+    author: Author | None = None
+    parts: list[Change] = []
+
+
+@with_config(CLOSED)
+class Window(TypedDict):
+    since: Annotated[AwareDatetime, Field(description="With an offset.")]
+    until: NotRequired[AwareDatetime]
+
+
+@with_config(CLOSED)
+@dataclass
+class Page:
+    size: int = 50
+
+
+type Labels = dict[str, list[int]]
+
+
+def nested_server() -> tuple[Server[Backend], Group]:
+    server = new_server()
+    group = server.group("one", "One.")
+
+    def apply(changes: list[Change], at: AwareDatetime, author: Author | Unset = UNSET) -> None:
+        """Apply changes."""
+
+    def find(window: Window, page: Page | None = None, labels: Labels | Unset = UNSET) -> None:
+        """Find changes."""
+
+    def sign(author: Author) -> None:
+        """Sign."""
+
+    for fn in (apply, find, sign):
+        server.op(group)(fn)
+    return server, group
+
+
+@pytest.mark.anyio
+async def test_help_describes_nested_objects_once() -> None:
+    server, group = nested_server()
+    async with connect(server, Backend()) as session:
+        text = await session.call(group, "help")
+        found = await session.call(group, "help", {"search": "sign"})
+
+    assert text.partition("\n")[2] == (
+        "  Apply(changes: list[Change], at: datetime, author?: Author) - Apply changes.\n"
+        "  Find(window: Window, page?: Page|None, labels?: Labels) - Find changes.\n"
+        "  Sign(author: Author) - Sign.\n"
+        "\n"
+        "Types:\n"
+        "  Author: {name: str, born?: date|None} - Who wrote it.\n"
+        "  Change: {path: str, action?: 'create'|'delete'='create', colour?: 'red'|'blue'='red', "
+        "author?: Author|None, parts?: list[Change]=[]}\n"
+        "    path: Where it goes.\n"
+        "  Labels: dict[str, list[int]]\n"
+        "  Page: {size?: int=50}\n"
+        "  Window: {since: datetime, until?: datetime}\n"
+        "    since: With an offset."
+    )
+    assert found.partition("\n")[2] == (
+        "  Sign(author: Author) - Sign.\n"
+        "\n"
+        "Types:\n"
+        "  Author: {name: str, born?: date|None} - Who wrote it."
+    )
+
+
+def test_two_types_of_one_name_do_not_build() -> None:
+    server, group = nested_server()
+    other = create_model("Author", __config__=CLOSED, login=(str, ...))
+    params = create_model("Params", __config__=CLOSED, author=(other, ...))
+    server.add(Operation("Blame", group, "Blame.", params, print))
+    with pytest.raises(RuntimeError, match="one has two different types named Author"):
+        server.build()
+
+
+def test_registered_operations_are_listed() -> None:
+    server = new_server()
+    group = server.group("one", "One.")
+    server.op(ROOT)(note_get)
+    server.op(group)(note_get)
+
+    assert [(op.name, op.group) for op in server.operations] == [
+        ("note_get", ROOT),
+        ("NoteGet", group),
+    ]
 
 
 @pytest.mark.anyio

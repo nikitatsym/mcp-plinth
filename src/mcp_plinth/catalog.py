@@ -1,13 +1,11 @@
 import re
 import string
-import typing
 from collections.abc import Iterable, Mapping
-from typing import Annotated, Any, Literal, TypeAliasType, Union
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
-from pydantic.fields import FieldInfo
 
-from .operation import UNSET, Group, Operation, params_schema
+from .operation import Group, Operation, params_schema
 
 SCHEMA_HINT = "Call operation='schema', params={{'op': {0!r}}} for the full JSON Schema."
 
@@ -39,6 +37,7 @@ class Catalog:
             "schema": Operation("schema", group, "Describe one.", SchemaParams, self._schema),
         }
         self.doc = self._render_doc()
+        self._check_type_names()
 
     def find(self, name: str) -> Operation:
         operation = self._own.get(name) or self._meta.get(name)
@@ -65,6 +64,16 @@ class Catalog:
             return string.Template(group.doc).substitute(names)
         except (KeyError, ValueError) as exc:
             raise RuntimeError(f"{group.name} doc has an unknown placeholder: {exc}") from exc
+
+    def _check_type_names(self) -> None:
+        """Help describes each type once, so a name must not stand for two of them."""
+        seen: dict[str, Any] = {}
+        for operation in self._own.values():
+            for name, schema in _types(operation).items():
+                if seen.setdefault(name, schema) != schema:
+                    raise RuntimeError(
+                        f"{self._group.name} has two different types named {name}; rename one"
+                    )
 
     def _help(self, search: str | None) -> str:
         hint = SCHEMA_HINT.format("OpName")
@@ -96,8 +105,8 @@ class Catalog:
             }
         operation = self.find(op)
         schema = params_schema(operation.params)
-        schema.pop("description", None)  # of the model, not of the operation
-        return {"description": operation.doc} | schema
+        of_model = "description"
+        return {"description": operation.doc} | {k: v for k, v in schema.items() if k != of_model}
 
 
 def _matches(operation: Operation, needle: str) -> bool:
@@ -105,42 +114,80 @@ def _matches(operation: Operation, needle: str) -> bool:
     return needle.replace("_", "") in name or needle in operation.doc.lower()
 
 
+def _types(operation: Operation) -> dict[str, Any]:
+    """The named types inside the parameters, except lists of values: those are shown in place."""
+    named = params_schema(operation.params).get("$defs", {})
+    return {name: schema for name, schema in named.items() if _values(schema) is None}
+
+
 def _render(operations: Iterable[Operation]) -> str:
     lines: list[str] = []
+    types: list[str] = []
+    described: set[str] = set()
     for operation in operations:
-        fields = operation.params.model_fields
-        params = ", ".join(_param(name, field) for name, field in fields.items())
+        schema = params_schema(operation.params)
         head, _, body = operation.doc.partition("\n\n")
-        lines.append(f"  {operation.name}({params}) - {' '.join(head.split())}")
+        lines.append(f"  {operation.name}({_fields(schema, schema)}) - {' '.join(head.split())}")
         lines += [f"    {line}" if line else "" for line in body.rstrip().splitlines()]
-        lines += [f"    {name}: {f.description}" for name, f in fields.items() if f.description]
+        lines += _field_docs(schema)
+        for name, nested in _types(operation).items():
+            if name in described:
+                continue
+            described.add(name)
+            is_object = "properties" in nested
+            text = f"{{{_fields(nested, schema)}}}" if is_object else _type(nested, schema)
+            about = " ".join(nested.get("description", "").split())
+            types.append(f"  {name}: {text}{f' - {about}' if about else ''}")
+            types += _field_docs(nested)
+    if types:
+        lines += ["", "Types:", *types]
     return "\n".join(lines)
 
 
-def _param(name: str, field: FieldInfo) -> str:
+def _field_docs(schema: Mapping[str, Any]) -> list[str]:
+    fields = schema.get("properties", {}).items()
+    return [f"    {name}: {f['description']}" for name, f in fields if "description" in f]
+
+
+def _fields(schema: Mapping[str, Any], root: Mapping[str, Any]) -> str:
     """`name: T` is required, `name?: T` may be omitted, `T|None` takes a null."""
-    kind = _type(field.annotation)
-    if field.is_required():
-        return f"{name}: {kind}"
-    if field.default_factory is not None or field.default is UNSET or field.default is None:
-        return f"{name}?: {kind}"
-    return f"{name}?: {kind}={field.default!r}"
+    required = schema.get("required", ())
+    shown = []
+    for name, field in schema["properties"].items():
+        default = field.get("default")
+        shown.append(
+            f"{name}{'' if name in required else '?'}: {_type(field, root)}"
+            f"{'' if default is None else f'={default!r}'}"
+        )
+    return ", ".join(shown)
 
 
-def _type(hint: Any) -> str:
-    if isinstance(hint, TypeAliasType) and typing.get_origin(hint.__value__) is Literal:
-        hint = hint.__value__
-    origin, args = typing.get_origin(hint), typing.get_args(hint)
-    if hint is type(None):
-        return "None"
-    if hint is Any:
-        return "any"
-    if origin is Annotated:
-        return _type(args[0])
-    if origin is Literal:
-        return "|".join(repr(arg) for arg in args)
-    if origin is Union:
-        return "|".join(_type(arg) for arg in args)
-    if args and isinstance(origin, type):
-        return f"{origin.__name__}[{', '.join(_type(arg) for arg in args)}]"
-    return hint.__name__ if isinstance(hint, type) else str(hint)
+_SCALARS = {"string": "str", "integer": "int", "number": "float", "boolean": "bool", "null": "None"}
+
+
+def _values(schema: Mapping[str, Any]) -> list[Any] | None:
+    return [schema["const"]] if "const" in schema else schema.get("enum")
+
+
+def _type(schema: Mapping[str, Any], root: Mapping[str, Any]) -> str:
+    """The short form of a JSON Schema; `root` holds the types that it refers to."""
+    if "$ref" in schema:
+        name = schema["$ref"].rpartition("/")[2]
+        target = root["$defs"][name]
+        return name if _values(target) is None else _type(target, root)
+    if (values := _values(schema)) is not None:
+        return "|".join(repr(value) for value in values)
+    if options := schema.get("anyOf") or schema.get("oneOf"):
+        return "|".join(_type(option, root) for option in options)
+    kind = schema.get("type")
+    if kind == "array":
+        if "prefixItems" in schema:
+            return f"tuple[{', '.join(_type(item, root) for item in schema['prefixItems'])}]"
+        item = _type(schema.get("items", {}), root)
+        return "list" if item == "any" else f"list[{item}]"
+    if kind == "object":
+        value = schema.get("additionalProperties")
+        return f"dict[str, {_type(value, root)}]" if isinstance(value, dict) else "dict"
+    if kind == "string" and "format" in schema:
+        return "datetime" if schema["format"] == "date-time" else str(schema["format"])
+    return _SCALARS.get(str(kind), "any")
