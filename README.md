@@ -1,8 +1,9 @@
 # mcp-plinth
 
 Common core for MCP servers that put many operations behind a few tools. A tool
-is called with an `operation` and its `params`; `help` lists the operations,
-`schema` shows their inputs.
+is called with an `operation` and its `params`. `help` lists the operations in a
+line each, `help` with a `search` shows the parameters of those it finds, and
+`schema` describes one in full.
 
 ```python
 from typing import Any
@@ -37,7 +38,8 @@ class NotesClient:
 server = Server("notes", settings=Settings, client=NotesClient)
 read = server.group(
     "notes_read",
-    """Read notes. Start with notes_read(operation="$help").
+    """Read notes. notes_read(operation="$help") lists the operations;
+    params={"search": "export"} shows the parameters of those that match.
 
     To wait for an export, call $ExportWait instead of polling.""",
 )
@@ -82,9 +84,7 @@ main = server.main
 - **Operations** come from functions, as above, or from data:
   `server.add(Operation(name, group, doc, params_model, run))`.
   `server.operations` holds all that are registered.
-- **Errors**: `ValueError`, `APIError`, `httpx2.HTTPError` and `ToolError` reach
-  the agent with credentials removed. The text of any other exception stays in
-  the server log.
+- **Errors** are refusals or crashes, see [below](#errors).
 - **Blocking operations** run in a worker thread, async ones on the event loop.
 - **Running**: `main` serves stdio, or streamable HTTP with `--http`. HTTP has
   no authentication and accepts any `Host`: keep the port private, behind an
@@ -94,6 +94,48 @@ main = server.main
   request.
 - **Testing**: `mcp_plinth.testing.connect(server, client)` opens an MCP session
   in the test process. Its calls may come from any task or thread.
+
+## Errors
+
+A refusal is an answer to the agent, a crash is a bug or a wrong setup:
+
+| | Refusal | Crash |
+| --- | --- | --- |
+| What | wrong parameters, `ToolError`, `APIError` and `httpx2.HTTPStatusError` with a status of 300-599, no answer from the service | any other exception |
+| The agent gets | the message | the exception with its whole traceback |
+| The log gets | the message, or only the names of wrong parameters | the traceback |
+| GlitchTip gets | nothing | an event |
+
+- To refuse a call, raise `ToolError`: `from mcp_plinth import ToolError`. A
+  `ValueError` is a crash, because Python raises it for a broken answer of the
+  service too. Only a Pydantic validator of a parameter refuses with
+  `ValueError`.
+- An `APIError` with a status of 200 is a crash: the service broke its contract.
+- `redact` removes credentials from all that the agent and GlitchTip get. It
+  finds them by their form, such as `token: ...`, so do not put a bare
+  credential into the text of an exception. The local log is not redacted.
+- `error_text(exc)` is the text that the agent would get, for an operation that
+  returns a part of the answer along with an error.
+
+### GlitchTip
+
+Crashes go to GlitchTip or Sentry if `SENTRY_DSN` or `GLITCHTIP_DSN` has its
+address; otherwise they are only logged. This includes the ones outside of a
+call or that do not end it: a failed `enrich` of a wait, expired files that
+cannot be removed, and a failure to receive or return a file over HTTP. The
+client of that request gets a plain 500.
+
+- A server needs only the variable: `Server.run()`, and so `main`, turns the
+  reports on.
+- A host calls `report_crashes()` once in each of its processes. Importing the
+  library or a server turns nothing on.
+- An event has the exceptions, the lines of code around and the names of the
+  server and the operation. It has no local variables: in a host, they hold the
+  credentials of all services.
+- After `report_crashes()` a host may send its own events with `tackbox_report`.
+  Their texts are redacted too.
+- Each operation and type of exception is an issue of its own, sent at most once
+  a minute.
 
 ## Waiting
 
@@ -115,11 +157,93 @@ default 9 minutes, for a gateway that drops a call after 10. Typical answers:
 - `poll_error` appears when the last poll failed or did not answer in time, so
   `result` may be out of date.
 - If `enrich` fails, the answer keeps `result` and what `enrich` has fetched,
-  with the cause in `enrichment_error`. If it runs out of time, `enrichment` is
-  absent.
+  with the error in `enrichment_error`: a message or a traceback, as
+  [above](#errors). If it runs out of time, `enrichment` is absent.
 - Polling stops when the caller disconnects. A blocking `poll` or `enrich` may
   outlive the wait, so give the HTTP client a timeout. Async ones must allow
   cancellation, and `done` must not block.
+
+## Files
+
+A parameter of type `InputFile` takes a file, and `server.save_file` returns one:
+
+```python
+@server.op(write)
+def note_attach(note_id: int, attachment: InputFile) -> Any:
+    """Attach a file to a note."""
+    files = {"file": (attachment.name, attachment.file)}
+    response = server.get_client().http.post(f"/notes/{note_id}/files", files=files)
+    return response.raise_for_status().json()
+
+
+@server.op(read)
+def note_file(file_id: int) -> dict[str, Any]:
+    """Get an attached file."""
+    with server.get_client().http.stream("GET", f"/files/{file_id}") as response:
+        response.raise_for_status()
+        return server.save_file(f"{file_id}.pdf", response.iter_bytes())
+```
+
+What the caller passes and gets depends on how the server runs, not on the operation:
+
+| Server | `InputFile` takes | `save_file` returns |
+| --- | --- | --- |
+| stdio | `{"file": "file:///home/user/report.pdf"}` | `file`: a `file://` URI in a temporary directory |
+| in a host with `FileLinks` | `{"file": "<link>", "token": "<token>"}` from the `upload` operation or from an answer with a file | `file`: a link, its `token` and a `hint` how to fetch it and pass it on |
+| `--http`, or a host without `use_files` | nothing | an error |
+
+`help` with a `search` and `schema` tell the caller what to pass, so do not
+describe it in the operation. With `FileLinks` they also show `upload` in the
+groups that take files.
+
+- `attachment` has the `name`, the `size` and the open binary `file`. Read it in
+  pieces: it may be large. If the API takes base64 inside JSON, check `size`
+  first.
+- The file is closed when the operation ends. Cancelling a call does not stop a
+  blocking operation, so it can still read the file to the end. An async one
+  must not leave the file to a thread that outlives it.
+- `InputFile` works in a model made from data as well, also nested or optional,
+  but not in `ROOT`: `upload` needs a group.
+- If the service has limits of its own, name the operation that shows them in
+  the description of the parameter.
+- `save_file` blocks while it reads the chunks, so call it from a blocking
+  operation. Check the status of the response first, or an error page becomes
+  the file.
+- With stdio the server does not remove the files it returned: the system cleans
+  its temporary directory.
+- In tests, choose where files are with `use_files(LocalFiles(tmp_path))`.
+
+### Hosting files
+
+A host behind a gateway runs two processes that share a directory. Only the one
+that serves files needs to be public, and it needs no credentials of the
+services.
+
+```python
+report_crashes()  # in both processes
+files = FileLinks(Path("/srv/files"), "https://files.example.com")
+use_files(files)  # in the process that runs operations, once for all its servers
+app = files.app()  # in the process that serves files, to run with uvicorn
+```
+
+- The caller sends and fetches a file at `/files/<id>/<name>` with `PUT` and
+  `GET`. Its token is the password of HTTP Basic, with any user name. A link
+  from `upload` takes one file and does not return it.
+- A link without its token gives no access, neither over HTTP nor to an
+  operation, so it may appear in the log of a proxy. With the token, any server
+  of the host accepts it.
+- The log of a refused call has no token: it names the wrong parameters without
+  their values.
+- A link lives for an hour and a file has at most 2 GiB; `ttl` and `max_bytes`
+  change that. The total size is not limited.
+- `app` removes expired files, but not while it receives or returns them. Run it
+  in one process and do not mount it into another application, whose lifespan
+  would replace its own. A link that cannot be removed is reported and tried
+  again every minute.
+- Answers: 401 without the right token, 404 for an unknown or expired link, 409
+  for a second file, 413 for a file over the limit.
+- After an update that changes the layout of the directory, start both
+  processes with an empty one.
 
 ## Development
 

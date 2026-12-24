@@ -1,5 +1,4 @@
 import contextlib
-import importlib
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -64,25 +63,4 @@ async def test_two_clients_bound_per_request(ci: CI) -> None:
             yield
 
     with serving(Starlette(routes=routes, lifespan=lifespan)) as base:
-        await assert_isolated(base, ci)
-
-
-async def test_mcps_host_serves_the_demo_server(ci: CI) -> None:
-    pytest.importorskip(
-        "mcps_host", reason="mcps-host is private; dev.py adds it from a checkout next to this one"
-    )
-    host = importlib.import_module("mcps_host.app")
-    config = importlib.import_module("mcps_host.config").Config.model_validate(
-        {
-            "index": {"default": "unused"},
-            "instances": {
-                name: {
-                    "package": "demo-mcp",
-                    "settings": {"demo_name": name, "demo_ci_url": ci.url},
-                }
-                for name in "ab"
-            },
-        }
-    )
-    with serving(host.build(config)) as base:
         await assert_isolated(base, ci)

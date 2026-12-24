@@ -1,3 +1,7 @@
 src/mcp_plinth/errors.py#_request_line: no-report: httpx2 raises this when the error was made without a request; the failure itself is reported
+src/mcp_plinth/links.py#FileLinks._sweeping.sweep_regularly: check-skip: a failed sweep is reported and must not end the loop, nothing else frees the disk
+src/mcp_plinth/server.py#_MCP.call_tool: check-skip: whatever fails, the caller is told, and what is not a refusal is reported
+src/mcp_plinth/waits.py#_enrich: check-skip: the awaited result is already known and must reach the caller
 src/mcp_plinth/waits.py#_enrich: no-report: the result must not be lost over its extras; the failure is logged and returned as enrichment_error
 src/mcp_plinth/waits.py#_poll: no-report: only a network failure, a 5xx or a 429 is retried, it is logged and shown as poll_error; an outage longer than a minute and anything else is raised
+tests/test_exchange.py: test-skip: peak memory is read from /proc, which only Linux has

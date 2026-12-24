@@ -7,10 +7,9 @@ from typing import Any
 import anyio
 import httpx2
 import pytest
-from mcp.server.mcpserver.exceptions import ToolError
 from support import Backend, new_server
 
-from mcp_plinth import APIError, Server, wait_until_done
+from mcp_plinth import APIError, Server, ToolError, wait_until_done
 from mcp_plinth.testing import connect
 
 pytestmark = pytest.mark.anyio
@@ -42,8 +41,8 @@ FINAL = [
     (APIError(600, "GET", "/builds/1", "odd"), "API 600 GET /builds/1: odd"),
     (http_error(404), "GET /builds/1 failed: HTTPStatusError: status 404"),
     (httpx2.UnsupportedProtocol("no scheme"), "UnsupportedProtocol: no scheme"),
-    (ValueError("bad build"), "bad build"),
-    (KeyError("status"), "Error executing tool bare_read"),
+    (ToolError("bad build"), "bad build"),
+    (KeyError("status"), "KeyError: 'status'"),
 ]
 
 
@@ -190,31 +189,35 @@ async def test_any_other_failure_ends_the_call_at_once(failure: Exception, messa
 
 async def test_a_crash_in_done_ends_the_call() -> None:
     poll = Script({"state": "success"})
-    assert await refusal(waiting(poll)) == "Error executing tool bare_read"
+    assert (await refusal(waiting(poll))).endswith("KeyError: 'status'")
     assert poll.polls == 1
 
 
-@pytest.mark.parametrize(
-    ("failure", "error"),
-    [
-        (BLIP, "API 502 GET /builds/1: bad gateway"),
-        (KeyError("hunter2"), "unexpected KeyError, see the server log"),
-    ],
-)
+@pytest.mark.parametrize("failure", [BLIP, KeyError("token: hunter2")], ids=repr)
 async def test_failed_enrichment_keeps_the_result(
-    failure: Exception, error: str, caplog: pytest.LogCaptureFixture
+    failure: Exception,
+    report_log: pytest.LogCaptureFixture,
+    reported: Callable[[], list[dict[str, Any]]],
 ) -> None:
     def enrich(build: dict[str, str], extras: dict[str, Any]) -> None:
         extras["jobs"] = [build["status"]]
         raise failure
 
-    assert await watch(waiting(Script(RUNNING, SUCCESS), enrich)) == {
-        "finished": True,
-        "result": SUCCESS,
-        "enrichment": {"jobs": ["success"]},
-        "enrichment_error": error,
-    }
-    assert ("KeyError: 'hunter2'" in caplog.text) == isinstance(failure, KeyError)
+    answer = await watch(waiting(Script(RUNNING, SUCCESS), enrich))
+    error = answer.pop("enrichment_error")
+    assert answer == {"finished": True, "result": SUCCESS, "enrichment": {"jobs": ["success"]}}
+    if failure is BLIP:
+        assert error == "API 502 GET /builds/1: bad gateway"
+        assert error in report_log.text
+        assert reported() == []
+        return
+    assert error.startswith("Traceback (most recent call last):\n")
+    assert error.endswith("KeyError: 'token: <redacted>")
+    assert ", in enrich\n" in error
+    assert ", in enrich\n" in report_log.text
+    (event,) = reported()
+    assert event["exception"]["values"][-1]["type"] == "KeyError"
+    assert ".enrich KeyError" in event["tags"]["source"]
 
 
 async def test_enrichment_comes_with_the_result() -> None:

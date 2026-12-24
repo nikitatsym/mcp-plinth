@@ -1,20 +1,32 @@
 import argparse
 import inspect
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import pydantic_core
 from mcp.server.mcpserver import Context, Image, MCPServer
-from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ContentBlock, TextContent, Tool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from tackbox_report import flush, report_panic
 
 from .catalog import SCHEMA_HINT, Catalog
-from .errors import EXPECTED, error_text
-from .operation import ROOT, Group, Operation, bind, from_function, invoke, params_schema
+from .errors import error_text, is_refusal
+from .files import LocalFiles, current_files, use_files
+from .operation import (
+    ROOT,
+    Group,
+    Operation,
+    bind,
+    call,
+    from_function,
+    params_schema,
+    takes_files,
+)
+from .reports import report_crashes
 
 
 class Client(Protocol):
@@ -76,6 +88,8 @@ class Server[C: Client]:
             raise RuntimeError(f"operation {name} has no description")
         params_schema(operation.params)  # rejects an unsafe model now, not on the first call
         if group is ROOT:
+            if takes_files(operation.params):
+                raise RuntimeError(f"operation {name} takes a file, so it must be in a group")
             self._check_tool_name(name)
             self._root[name] = operation
             return
@@ -84,6 +98,13 @@ class Server[C: Client]:
         if name in self._operations or name in ("help", "schema"):
             raise RuntimeError(f"operation name {name} is already taken")
         self._operations[name] = operation
+
+    def save_file(self, name: str, chunks: Iterable[bytes]) -> dict[str, Any]:
+        """Hand a file to the caller: return the result as the answer of the operation, or in it.
+
+        It blocks while `chunks` are read and written.
+        """
+        return current_files().save(name, chunks)
 
     @property
     def operations(self) -> tuple[Operation, ...]:
@@ -117,11 +138,17 @@ class Server[C: Client]:
         return parser
 
     def run(self, args: argparse.Namespace) -> None:
-        """Check the client, then serve."""
+        """Check the client, then serve. Crashes are reported as `report_crashes` says."""
+        report_crashes()
         mcp = self.build()
         self.get_client().check()
         if not args.http:
-            mcp.run("stdio")
+            use_files(LocalFiles())
+            try:
+                mcp.run("stdio")
+            finally:
+                # The process ends now, and a report is sent in the background.
+                flush()
             return
         # A gateway opens a session per call and forwards a Host the rebinding guard would refuse.
         mcp.run(
@@ -148,7 +175,8 @@ class Server[C: Client]:
 @dataclass(frozen=True, slots=True)
 class _Tool:
     spec: Tool
-    call: Callable[[dict[str, Any]], Awaitable[Any]]
+    resolve: Callable[[dict[str, Any]], tuple[Operation, dict[str, Any], str]]
+    """The operation that the arguments ask for, its raw parameters and a hint for wrong ones."""
 
 
 class _GroupCall(BaseModel):
@@ -160,28 +188,21 @@ class _GroupCall(BaseModel):
 
 
 def _group_tool(group: Group, catalog: Catalog) -> _Tool:
-    async def call(arguments: dict[str, Any]) -> Any:
+    def resolve(arguments: dict[str, Any]) -> tuple[Operation, dict[str, Any], str]:
         hint = "Parameters of the operation go inside 'params'."
         request = bind(group.name, _GroupCall, arguments, hint)
         operation = catalog.find(request["operation"])
-        name, params = operation.name, request["params"]
-        return await invoke(
-            operation.run, **bind(name, operation.params, params, SCHEMA_HINT.format(name))
-        )
+        return operation, request["params"], SCHEMA_HINT.format(operation.name)
 
     schema = params_schema(_GroupCall)
-    return _Tool(Tool(name=group.name, description=catalog.doc, input_schema=schema), call)
+    return _Tool(Tool(name=group.name, description=catalog.doc, input_schema=schema), resolve)
 
 
 def _root_tool(operation: Operation) -> _Tool:
-    async def call(arguments: dict[str, Any]) -> Any:
-        hint = "The tool's input schema lists its parameters."
-        return await invoke(
-            operation.run, **bind(operation.name, operation.params, arguments, hint)
-        )
-
+    hint = "The tool's input schema lists its parameters."
     schema = params_schema(operation.params)
-    return _Tool(Tool(name=operation.name, description=operation.doc, input_schema=schema), call)
+    spec = Tool(name=operation.name, description=operation.doc, input_schema=schema)
+    return _Tool(spec, lambda arguments: (operation, arguments, hint))
 
 
 class _MCP(MCPServer[Any]):
@@ -200,12 +221,20 @@ class _MCP(MCPServer[Any]):
         tool = self._registry.get(name)
         if tool is None:
             return await super().call_tool(name, arguments, context)
+        crashed = name
         try:
-            return CallToolResult(content=[_content(await tool.call(arguments))])
-        except EXPECTED as exc:
-            raise ToolError(error_text(exc)) from exc
-        except Exception as exc:
-            raise UnexpectedToolError(f"Error executing tool {name}") from exc
+            operation, params, hint = tool.resolve(arguments)
+            crashed = operation.name
+            return CallToolResult(content=[_content(await call(operation, params, hint))])
+        # check-skip: whatever fails, the caller is told, and what is not a refusal is reported
+        except Exception as exc:  # noqa: BLE001
+            if is_refusal(exc):
+                # From this cause the SDK logs parameter names only: a value may be a token.
+                wrong_params = isinstance(exc.__cause__, ValidationError)
+                raise ToolError(error_text(exc)) from (exc.__cause__ if wrong_params else exc)
+            report_panic(f"{self.name}.{crashed} {type(exc).__name__}", exc)
+            text = TextContent(type="text", text=error_text(exc))
+            return CallToolResult(content=[text], is_error=True)
 
 
 def _content(result: Any) -> ContentBlock:

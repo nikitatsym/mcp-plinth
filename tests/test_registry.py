@@ -134,8 +134,10 @@ def test_function_must_describe_its_input() -> None:
     def open_ended(**fields: int) -> None:
         """Take anything."""
 
-    def untyped(id) -> None:  # type: ignore[no-untyped-def]
+    def untyped(id: int) -> None:
         """Take an id."""
+
+    del untyped.__annotations__["id"]
 
     def undocumented(id: int) -> None: ...
 
@@ -173,7 +175,7 @@ async def test_help_and_schema_describe_the_same_input() -> None:
             },
         }
 
-        text = await session.call(read, "help")
+        text = await session.call(read, "help", {"search": "NoteList"})
         assert (
             "  NoteList(state?: str|None, pinned?: bool|None, page?: int|None, "
             "labels?: list[str]|None, limit?: int=50) - List notes.\n"
@@ -220,9 +222,8 @@ async def test_the_operation_describes_itself_not_its_model() -> None:
     async with connect(server, Backend()) as session:
         schema = json.loads(await session.call(group, "schema", {"op": "NoteList"}))
         assert schema["description"] == "List notes."
-        assert "NoteList(state?: 'open'|'closed'|None) - List notes." in await session.call(
-            group, "help"
-        )
+        found = await session.call(group, "help", {"search": "NoteList"})
+        assert "NoteList(state?: 'open'|'closed'|None) - List notes." in found
 
 
 CLOSED = ConfigDict(extra="forbid")
@@ -275,10 +276,14 @@ def nested_server() -> tuple[Server[Backend], Group]:
         """Apply changes."""
 
     def find(window: Window, page: Page | None = None, labels: Labels | Unset = UNSET) -> None:
-        """Find changes."""
+        """Find changes
+        in a window.
+
+        An empty window has none.
+        """
 
     def sign(author: Author) -> None:
-        """Sign."""
+        """Sign changes."""
 
     for fn in (apply, find, sign):
         server.op(group)(fn)
@@ -289,13 +294,14 @@ def nested_server() -> tuple[Server[Backend], Group]:
 async def test_help_describes_nested_objects_once() -> None:
     server, group = nested_server()
     async with connect(server, Backend()) as session:
-        text = await session.call(group, "help")
+        text = await session.call(group, "help", {"search": "changes"})
         found = await session.call(group, "help", {"search": "sign"})
 
     assert text.partition("\n")[2] == (
         "  Apply(changes: list[Change], at: datetime, author?: Author) - Apply changes.\n"
-        "  Find(window: Window, page?: Page|None, labels?: Labels) - Find changes.\n"
-        "  Sign(author: Author) - Sign.\n"
+        "  Find(window: Window, page?: Page|None, labels?: Labels) - Find changes in a window.\n"
+        "    An empty window has none.\n"
+        "  Sign(author: Author) - Sign changes.\n"
         "\n"
         "Types:\n"
         "  Author: {name: str, born?: date|None} - Who wrote it.\n"
@@ -308,11 +314,24 @@ async def test_help_describes_nested_objects_once() -> None:
         "    since: With an offset."
     )
     assert found.partition("\n")[2] == (
-        "  Sign(author: Author) - Sign.\n"
+        "  Sign(author: Author) - Sign changes.\n"
         "\n"
         "Types:\n"
         "  Author: {name: str, born?: date|None} - Who wrote it."
     )
+
+
+@pytest.mark.anyio
+async def test_help_without_a_search_is_a_short_list() -> None:
+    server, group = nested_server()
+    async with connect(server, Backend()) as session:
+        assert await session.call(group, "help") == (
+            "3 operations available. "
+            "Call operation='help', params={'search': 'OpName'} for the parameters.\n"
+            "  Apply - Apply changes.\n"
+            "  Find - Find changes in a window.\n"
+            "  Sign - Sign changes."
+        )
 
 
 def test_two_types_of_one_name_do_not_build() -> None:

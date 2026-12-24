@@ -1,17 +1,17 @@
-import importlib
 import json
 import re
-import sys
+import runpy
 from pathlib import Path
-from types import ModuleType
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
 import pytest
 from mcp.client import Client
-from mcp.server.mcpserver.exceptions import ToolError
+from support import file_param
 
-from mcp_plinth.testing import Session
+from mcp_plinth import FileLinks, InputFile, Server, ToolError, report_crashes, use_files
+from mcp_plinth.testing import Session, connect
 
 
 def notes(request: httpx2.Request) -> httpx2.Response:
@@ -24,19 +24,22 @@ def notes(request: httpx2.Request) -> httpx2.Response:
     return httpx2.Response(200, json=answers.get(request.url.path, [str(request.url)]))
 
 
+README = (Path(__file__).parent.parent / "README.md").read_text()
+SERVER, FILES, HOST = re.findall(r"```python\n(.*?)```", README, re.DOTALL)
+
+
+def run(code: str, path: Path, names: dict[str, Any]) -> dict[str, Any]:
+    path.write_text(code)
+    return runpy.run_path(str(path), names)
+
+
 @pytest.fixture
-def example(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """The example as an installed package `notes_mcp`."""
-    readme = (Path(__file__).parent.parent / "README.md").read_text()
-    (source,) = re.findall(r"```python\n(.*?)```", readme, re.DOTALL)
-    module = ModuleType("notes_mcp")
-    exec(source, module.__dict__)  # noqa: S102 - the example is part of this repository
-    monkeypatch.setitem(sys.modules, "notes_mcp", module)
-    return module
+def example(tmp_path: Path) -> SimpleNamespace:
+    return SimpleNamespace(**run(SERVER, tmp_path / "notes_mcp.py", {}))
 
 
 @pytest.mark.anyio
-async def test_readme_example_is_a_working_server(example: ModuleType) -> None:
+async def test_readme_example_is_a_working_server(example: SimpleNamespace) -> None:
     exported: dict[str, Any] = {name: getattr(example, name) for name in example.__all__}
     client = exported["NotesClient"](settings=exported["Settings"]())
     client.http = httpx2.Client(
@@ -57,9 +60,41 @@ async def test_readme_example_is_a_working_server(example: ModuleType) -> None:
             await session.tool("notes_version")
 
 
-def test_mcps_host_loads_the_readme_example(example: ModuleType) -> None:
-    pytest.importorskip(
-        "mcps_host", reason="mcps-host is private; dev.py adds it from a checkout next to this one"
+@pytest.mark.anyio
+async def test_readme_file_examples_work_together(example: SimpleNamespace, tmp_path: Path) -> None:
+    server = Server("files", settings=example.Settings, client=example.NotesClient)
+    names: dict[str, Any] = {
+        "server": server,
+        "read": server.group("files_read", "Read."),
+        "write": server.group("files_write", "Write."),
+        "FileLinks": FileLinks,
+        "InputFile": InputFile,
+        "Path": Path,
+        "Any": Any,
+        "report_crashes": report_crashes,
+        "use_files": use_files,
+    }
+    names = run(FILES, tmp_path / "files.py", names)
+    names = run(HOST.replace("/srv/files", str(tmp_path)), tmp_path / "host.py", names)
+
+    def service(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(200, content=b"from the service")
+        return httpx2.Response(200, json={"received": request.read().decode()})
+
+    client = example.NotesClient(settings=example.Settings())
+    client.http = httpx2.Client(
+        base_url="https://n.example", transport=httpx2.MockTransport(service)
     )
-    package = importlib.import_module("mcps_host.app").Package.load("notes-mcp")
-    assert (package.mcp, package.client_cls) == (example.mcp, example.NotesClient)
+    caller = httpx2.AsyncClient(transport=httpx2.ASGITransport(names["app"]))
+    async with connect(server, client) as session, caller:
+        link = json.loads(await session.call("files_write", "upload", {"name": "a.pdf"}))
+        await caller.put(link["file"], auth=("any", link["token"]), content=b"from the caller")
+        note = {"note_id": 7, "attachment": file_param(link)}
+        attached = json.loads(await session.call("files_write", "NoteAttach", note))
+        assert 'filename="a.pdf"' in attached["received"]
+        assert "from the caller" in attached["received"]
+
+        saved = json.loads(await session.call("files_read", "NoteFile", {"file_id": 7}))
+        fetched = await caller.get(saved["file"], auth=("any", saved["token"]))
+        assert (saved["name"], fetched.content) == ("7.pdf", b"from the service")

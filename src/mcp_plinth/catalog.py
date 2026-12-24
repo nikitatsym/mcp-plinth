@@ -1,13 +1,17 @@
+import inspect
 import re
 import string
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
-from .operation import Group, Operation, params_schema
+from .files import NAME_RULE, TakesUploads, current_files
+from .operation import Group, Operation, params_schema, shown_schema, takes_files
 
 SCHEMA_HINT = "Call operation='schema', params={{'op': {0!r}}} for the full JSON Schema."
+_SEARCH_HINT = "Call operation='help', params={'search': 'OpName'} for the parameters."
 
 # Examples use "$Name" for a checked reference or "<...>" for a placeholder.
 _LITERAL_NAME = re.compile(r"""\boperation["']?\s*[=:]\s*["'](?![$<])""")
@@ -16,13 +20,22 @@ _LITERAL_NAME = re.compile(r"""\boperation["']?\s*[=:]\s*["'](?![$<])""")
 class HelpParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    search: str | None = Field(None, description="Substring of a name or a description.")
+    search: str | None = Field(
+        None,
+        description="Substring of a name or a description; what it finds is shown with parameters.",
+    )
 
 
 class SchemaParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     op: str | None = Field(None, description="Operation to describe; omit to list the names.")
+
+
+class UploadParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description=NAME_RULE)
 
 
 class Catalog:
@@ -36,23 +49,40 @@ class Catalog:
             "help": Operation("help", group, "List operations.", HelpParams, self._help),
             "schema": Operation("schema", group, "Describe one.", SchemaParams, self._schema),
         }
+        self._file_groups = {op.group for op in everything.values() if takes_files(op.params)}
+        if group in self._file_groups and "upload" in self._own:
+            raise RuntimeError(f"{group.name} takes files, so the operation name upload is taken")
         self.doc = self._render_doc()
         self._check_type_names()
 
     def find(self, name: str) -> Operation:
-        operation = self._own.get(name) or self._meta.get(name)
+        operation = self._listed().get(name) or self._meta.get(name)
         if operation is not None:
             return operation
         if name in self._everything:
             home = self._everything[name].group.name
-            raise ValueError(
+            raise ToolError(
                 f"{name!r} belongs to {home!r}, not {self._group.name!r}. "
                 f"Call {home}(operation={name!r}, ...) instead."
             )
-        raise ValueError(
+        raise ToolError(
             f"Unknown operation {name!r} in {self._group.name}. "
             "Use operation='help' to list or operation='schema' for details."
         )
+
+    def _uploads(self) -> list[Operation]:
+        """The `upload` of each group that takes files, if the caller must send them first."""
+        files = current_files()
+        if not isinstance(files, TakesUploads):
+            return []
+        doc = inspect.getdoc(files.upload) or ""
+        return [
+            Operation("upload", group, doc, UploadParams, files.upload)
+            for group in self._file_groups
+        ]
+
+    def _listed(self) -> dict[str, Operation]:
+        return self._own | {op.name: op for op in self._uploads() if op.group is self._group}
 
     def _render_doc(self) -> str:
         group = self._group
@@ -77,9 +107,12 @@ class Catalog:
 
     def _help(self, search: str | None) -> str:
         hint = SCHEMA_HINT.format("OpName")
+        listed = self._listed()
         if not search:
-            return f"{len(self._own)} operations available. {hint}\n{_render(self._own.values())}"
-        found = [op for op in self._everything.values() if _matches(op, search.lower())]
+            lines = [f"  {op.name} - {_summary(op)}" for op in listed.values()]
+            return "\n".join([f"{len(listed)} operations available. {_SEARCH_HINT}", *lines])
+        everything = (*self._everything.values(), *self._uploads())
+        found = [op for op in everything if _matches(op, search.lower())]
         own = [op for op in found if op.group is self._group]
         elsewhere: dict[str, list[str]] = {}
         for op in found:
@@ -88,7 +121,7 @@ class Catalog:
         others = "; ".join(f"{group}: {', '.join(names)}" for group, names in elsewhere.items())
         if own:
             text = (
-                f"{len(own)} of {len(self._own)} operations in {self._group.name} "
+                f"{len(own)} of {len(listed)} operations in {self._group.name} "
                 f"matching {search!r}. {hint}\n{_render(own)}"
             )
             return f"{text}\n\nAlso matching in other groups: {others}" if others else text
@@ -100,11 +133,11 @@ class Catalog:
     def _schema(self, op: str | None) -> dict[str, Any]:
         if op is None:
             return {
-                "operations": list(self._own),
+                "operations": list(self._listed()),
                 "hint": "Pass params={'op': '<OpName>'} to get the full JSON Schema.",
             }
         operation = self.find(op)
-        schema = params_schema(operation.params)
+        schema = shown_schema(operation.params)
         of_model = "description"
         return {"description": operation.doc} | {k: v for k, v in schema.items() if k != of_model}
 
@@ -114,9 +147,13 @@ def _matches(operation: Operation, needle: str) -> bool:
     return needle.replace("_", "") in name or needle in operation.doc.lower()
 
 
+def _summary(operation: Operation) -> str:
+    return " ".join(operation.doc.partition("\n\n")[0].split())
+
+
 def _types(operation: Operation) -> dict[str, Any]:
     """The named types inside the parameters, except lists of values: those are shown in place."""
-    named = params_schema(operation.params).get("$defs", {})
+    named = shown_schema(operation.params).get("$defs", {})
     return {name: schema for name, schema in named.items() if _values(schema) is None}
 
 
@@ -126,8 +163,8 @@ def _render(operations: Iterable[Operation]) -> str:
     described: set[str] = set()
     for operation in operations:
         schema = params_schema(operation.params)
-        head, _, body = operation.doc.partition("\n\n")
-        lines.append(f"  {operation.name}({_fields(schema, schema)}) - {' '.join(head.split())}")
+        lines.append(f"  {operation.name}({_fields(schema, schema)}) - {_summary(operation)}")
+        body = operation.doc.partition("\n\n")[2]
         lines += [f"    {line}" if line else "" for line in body.rstrip().splitlines()]
         lines += _field_docs(schema)
         for name, nested in _types(operation).items():

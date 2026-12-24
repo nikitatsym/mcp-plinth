@@ -34,9 +34,7 @@ def lint() -> int:
 
 
 def test() -> int:
-    # The private host is available only from a local checkout.
-    host = ROOT.parent / "mcps-host"
-    return _run(["uv", "run", *(["--with", str(host)] if host.exists() else []), "pytest"])
+    return _run(["uv", "run", "pytest"])
 
 
 def check() -> int:

@@ -6,21 +6,15 @@ from typing import Any
 
 import anyio
 import httpx2
+from tackbox_report import report_panic
 
-from .errors import EXPECTED, APIError, error_text
+from .errors import NO_ANSWER, APIError, error_status, error_text, is_refusal
 from .operation import invoke
 
 _log = logging.getLogger(__name__)
 
 # Seconds: outlasts a restart of the service, but surfaces a longer outage.
 _MAX_OUTAGE = 60.0
-
-_NETWORK = (
-    httpx2.TimeoutException,
-    httpx2.NetworkError,
-    httpx2.RemoteProtocolError,
-    httpx2.ProxyError,
-)
 
 
 async def wait_until_done(
@@ -96,11 +90,14 @@ async def _enrich(answer: dict[str, Any], enrich: Callable[[Any, dict[str, Any]]
     answer["enrichment_error"] = "the time ran out; call again with the same parameters"
     try:
         await invoke(enrich, answer["result"], extras)
-    except Exception as exc:  # noqa: BLE001 - the awaited result is already known
+    # check-skip: the awaited result is already known and must reach the caller
+    except Exception as exc:  # noqa: BLE001
         # no-report: the result must not be lost over its extras; the failure is logged and returned as enrichment_error
         answer["enrichment_error"] = error_text(exc)
-        crash = None if isinstance(exc, EXPECTED) else exc
-        _log.warning("enrichment failed: %s", answer["enrichment_error"], exc_info=crash)
+        if is_refusal(exc):
+            _log.warning("enrichment failed: %s", answer["enrichment_error"])
+        else:
+            report_panic(f"{enrich.__module__}.{enrich.__qualname__} {type(exc).__name__}", exc)
     else:
         del answer["enrichment_error"]
     # Not earlier: after a timeout the thread may still be writing to extras.
@@ -108,10 +105,7 @@ async def _enrich(answer: dict[str, Any], enrich: Callable[[Any, dict[str, Any]]
 
 
 def _is_transient(exc: APIError | httpx2.HTTPError) -> bool:
-    if isinstance(exc, APIError):
-        status = exc.status
-    elif isinstance(exc, httpx2.HTTPStatusError):
-        status = exc.response.status_code
-    else:
-        return isinstance(exc, _NETWORK)
+    status = error_status(exc)
+    if status is None:
+        return isinstance(exc, NO_ANSWER)
     return status == 429 or 500 <= status < 600

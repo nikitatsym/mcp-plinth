@@ -3,14 +3,18 @@ import functools
 import inspect
 import operator
 import typing
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from enum import Enum
 from typing import Annotated, Any, Final, Never
 
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue, NoDefault
 from pydantic_core import core_schema, to_json
+
+from .files import FILE_SCHEMA, file_schema
 
 
 class Unset(Enum):
@@ -89,23 +93,55 @@ def _without_unset(hint: Any) -> Any:
     return hint
 
 
-def bind(owner: str, model: type[BaseModel], raw: dict[str, Any], hint: str) -> dict[str, Any]:
+def bind(
+    owner: str,
+    model: type[BaseModel],
+    raw: dict[str, Any],
+    hint: str,
+    opened: ExitStack | None = None,
+) -> dict[str, Any]:
     """Validate `raw` against `model` and return the keyword arguments for the call.
 
     The model reads JSON, because only then does strict Pydantic take a date or an enum in its
-    JSON form.
+    JSON form. The files among the values are left to `opened` to close, also if validation fails.
     """
     try:
-        validated = model.model_validate_json(to_json(raw), strict=True)
+        validated = model.model_validate_json(to_json(raw), strict=True, context=opened)
     except ValidationError as exc:
         lines = [f"Invalid params for {owner}:"]
         for error in exc.errors():
             where = ".".join(str(part) for part in error["loc"]) or "params"
-            got = repr(error["input"])
-            got = got if len(got) <= 80 else f"{got[:77]}..."
-            lines.append(f"  - {where} - {error['msg']} (got {got})")
-        raise ValueError("\n".join([*lines, hint])) from exc
+            line = f"  - {where} - {error['msg']}"
+            # For a missing field the input is the object around it, and a sibling may be a secret.
+            if not isinstance(error["input"], dict):
+                got = repr(error["input"])
+                line += f" (got {got if len(got) <= 80 else f'{got[:77]}...'})"
+            lines.append(line)
+        raise ToolError("\n".join([*lines, hint])) from exc
     return {name: value for name, value in validated if value is not UNSET}
+
+
+async def call(operation: Operation, raw: dict[str, Any], hint: str) -> Any:
+    if not takes_files(operation.params):
+        return await invoke(operation.run, **bind(operation.name, operation.params, raw, hint))
+    result = await asyncio.to_thread(_call_with_files, operation, raw, hint)
+    return await result if inspect.isawaitable(result) else result
+
+
+def _call_with_files(operation: Operation, raw: dict[str, Any], hint: str) -> Any:
+    """Open the files, call the operation and close them, all in one worker thread.
+
+    Cancelling the call does not stop the thread, so only the thread knows when it is done with
+    the files. An async operation takes them along to the event loop.
+    """
+    with ExitStack() as opened:
+        result = operation.run(**bind(operation.name, operation.params, raw, hint, opened))
+        return _closing(opened.pop_all(), result) if inspect.isawaitable(result) else result
+
+
+async def _closing(opened: ExitStack, result: Awaitable[Any]) -> Any:
+    with opened:
+        return await result
 
 
 async def invoke(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
@@ -151,3 +187,16 @@ def params_schema(model: type[BaseModel]) -> dict[str, Any]:
     if schema["properties"].keys() != model.model_fields.keys():
         raise RuntimeError(f"{model.__name__}: a parameter with an alias would have two names")
     return schema
+
+
+def takes_files(model: type[BaseModel]) -> bool:
+    return FILE_SCHEMA in params_schema(model).get("$defs", {}).values()
+
+
+def shown_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """The schema for the caller: what a file parameter takes depends on how the server runs."""
+    schema = params_schema(model)
+    if not takes_files(model):
+        return schema
+    defs = {name: file_schema() if d == FILE_SCHEMA else d for name, d in schema["$defs"].items()}
+    return schema | {"$defs": defs}

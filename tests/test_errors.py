@@ -1,11 +1,12 @@
-import logging
+import json
+import socket
+from collections.abc import Callable
 
 import httpx2
 import pytest
-from mcp.server.mcpserver.exceptions import ToolError
 from support import Backend, new_server
 
-from mcp_plinth import ROOT, APIError, redact
+from mcp_plinth import ROOT, APIError, ToolError, redact
 from mcp_plinth.testing import connect
 
 
@@ -25,12 +26,17 @@ def unreachable() -> None:
     httpx2.Client(transport=httpx2.MockTransport(refused)).get("https://api.example.com/v1/notes?q=hunter2")
 
 
-def invalid() -> None:
-    raise ValueError("password: hunter2 is too short")
-
-
 def deliberate() -> None:
     raise ToolError("Authorization: Bearer hunter2 was refused")
+
+
+def moved() -> None:
+    raise APIError(301, "PATCH", "/v1/notes", "nothing was done, use the new name")
+
+
+def failed_status() -> None:
+    request = httpx2.Request("GET", "https://api.example.com/v1/notes?q=hunter2")
+    httpx2.Response(503, request=request).raise_for_status()
 
 
 FAILURES = [
@@ -40,14 +46,52 @@ FAILURES = [
         "GET /v1/notes failed: ConnectError: refused by https://api.example.com:8443/v1",
     ),
     (offline, "request failed: ConnectError: offline"),
-    (invalid, "password: <redacted> is too short"),
+    (
+        failed_status,
+        (
+            "GET /v1/notes failed: HTTPStatusError: Server error '503 Service Unavailable' for url "
+            "'https://api.example.com/v1/notes'\nFor more information check: "
+            "https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503"
+        ),
+    ),
+    (moved, "API 301 PATCH /v1/notes: nothing was done, use the new name"),
     (deliberate, "Authorization: <redacted> was refused"),
 ]
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize(("fail", "message"), FAILURES)
-async def test_expected_failure_is_a_redacted_tool_error(fail, message: str) -> None:  # type: ignore[no-untyped-def]
+def bug() -> None:
+    raise TypeError("password: hunter2 is not a dict")
+
+
+def not_json() -> None:
+    json.loads("<html>")
+
+
+def broken_contract() -> None:
+    raise APIError(200, "GET", "/v1/notes?access_token=hunter2", "<html>")
+
+
+def token_with_a_line_break() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as service:
+        url = f"http://127.0.0.1:{service.getsockname()[1]}"
+        httpx2.get(url, headers={"Authorization": "token hunter2\n"})
+
+
+def no_address() -> None:
+    httpx2.get("/v1/notes?q=hunter2")
+
+
+CRASHES = [
+    (bug, "TypeError: password: <redacted> is not a dict"),
+    (not_json, "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)"),
+    (broken_contract, "mcp_plinth.errors.APIError: API 200 GET /v1/notes: <html>"),
+    (token_with_a_line_break, "httpx2.LocalProtocolError: Illegal header value <redacted>"),
+    (no_address, "httpx2.UnsupportedProtocol: Request URL is missing an 'http://"),
+]
+
+
+async def answers(fail: Callable[[], None]) -> list[str]:
+    """What the caller reads if `fail` runs in a group and in ROOT, in a thread and on the loop."""
     server = new_server()
     group = server.group("bare_read", "Read.")
 
@@ -64,6 +108,7 @@ async def test_expected_failure_is_a_redacted_tool_error(fail, message: str) -> 
     server.op(ROOT)(blocking)
     server.op(ROOT)(on_loop)
 
+    texts = []
     async with connect(server, Backend()) as session:
         for call in (
             session.call(group, "Blocking"),
@@ -73,26 +118,30 @@ async def test_expected_failure_is_a_redacted_tool_error(fail, message: str) -> 
         ):
             with pytest.raises(ToolError) as raised:
                 await call
-            assert str(raised.value) == message
+            texts.append(str(raised.value))
+    return texts
 
 
 @pytest.mark.anyio
-async def test_crash_keeps_its_text_in_the_server_log(caplog: pytest.LogCaptureFixture) -> None:
-    server = new_server()
-    group = server.group("bare_read", "Read.")
+@pytest.mark.parametrize(("fail", "message"), FAILURES)
+async def test_a_refusal_is_told_by_its_message(
+    fail: Callable[[], None], message: str, report_log: pytest.LogCaptureFixture
+) -> None:
+    assert await answers(fail) == [message] * 4
+    assert "Traceback" not in report_log.text
 
-    @server.op(ROOT)
-    @server.op(group)
-    def crash() -> None:
-        """Hit a bug."""
-        raise TypeError("hunter2 is not a dict")
 
-    async with connect(server, Backend()) as session:
-        for call in (session.call(group, "Crash"), session.tool("crash")):
-            with pytest.raises(ToolError) as raised, caplog.at_level(logging.ERROR):
-                await call
-            assert "hunter2" not in str(raised.value)
-    assert caplog.text.count("TypeError: hunter2 is not a dict") == 2
+@pytest.mark.anyio
+@pytest.mark.parametrize(("fail", "message"), CRASHES)
+async def test_a_crash_is_told_with_its_traceback(
+    fail: Callable[[], None], message: str, report_log: pytest.LogCaptureFixture
+) -> None:
+    for text in await answers(fail):
+        assert text.startswith("Traceback (most recent call last):\n")
+        assert f", in {fail.__name__}\n" in text
+        assert message in text
+        assert "hunter2" not in text
+    assert report_log.text.count(f", in {fail.__name__}\n") == 4
 
 
 @pytest.mark.anyio
@@ -125,6 +174,9 @@ async def test_result_that_is_not_json_is_an_error() -> None:
         ('{"client_secret": "a b", "id": 1}', '{"client_secret": <redacted>, "id": 1}'),
         ("authorization: Basic abc", "authorization: <redacted>"),
         ("Authorization: token abc, then", "Authorization: <redacted>, then"),
+        ("Illegal header value b'token a\\'b\\n', then", "Illegal header value <redacted>, then"),
+        ("Invalid params for NewToken:\n  - id - Field", "Invalid params for NewToken:\n  - id - Field"),
+        ('pass {"token": "<token>"} here', 'pass {"token": "<token>"} here'),
         ("nothing to hide: 1/2", "nothing to hide: 1/2"),
     ],
 )

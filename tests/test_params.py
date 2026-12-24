@@ -61,6 +61,37 @@ async def test_bad_input_is_refused_before_the_call(params: dict[str, Any], mess
     assert backend.calls == []
 
 
+class Login(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user: str
+    # Not a name that `redact` knows.
+    phrase: str
+
+
+@pytest.mark.parametrize(
+    ("params", "missing"),
+    [
+        ({"note": "hunter2"}, "login - Field required"),
+        ({"note": "x", "login": {"phrase": "hunter2"}}, "login.user - Field required"),
+    ],
+)
+async def test_a_refusal_for_a_missing_field_does_not_show_its_neighbours(
+    params: dict[str, Any], missing: str
+) -> None:
+    server = new_server()
+    group = server.group("bare_write", "Write.")
+
+    @server.op(group)
+    def save(note: str, login: Login) -> None:
+        """Save a login."""
+
+    async with connect(server, Backend()) as session:
+        with pytest.raises(ToolError, match=missing) as refused:
+            await session.call(group, "Save", params)
+    assert "hunter2" not in str(refused.value)
+
+
 class Level(IntEnum):
     LOW = 1
 

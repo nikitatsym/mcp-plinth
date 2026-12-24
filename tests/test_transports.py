@@ -2,10 +2,8 @@ import asyncio
 import contextvars
 import json
 import os
-import socket
 import subprocess
 import sys
-import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 
@@ -18,7 +16,7 @@ from demo_mcp.operations import read, server, write
 from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters
 from mcp.server.mcpserver.exceptions import ToolError
-from support import CI, free_port
+from support import CI, free_port, running
 
 from mcp_plinth.testing import Session, connect
 
@@ -34,9 +32,9 @@ async def over_memory(ci_url: str = "") -> AsyncIterator[Session]:
 
 
 @asynccontextmanager
-async def over_stdio(ci_url: str = "") -> AsyncIterator[Session]:
+async def over_stdio(ci_url: str = "", **env: str) -> AsyncIterator[Session]:
     process = StdioServerParameters(
-        command=COMMAND[0], args=COMMAND[1:], env={"DEMO_CI_URL": ci_url}
+        command=COMMAND[0], args=COMMAND[1:], env={"DEMO_CI_URL": ci_url} | env
     )
     async with Client(process) as client:
         yield Session(client)
@@ -45,20 +43,9 @@ async def over_stdio(ci_url: str = "") -> AsyncIterator[Session]:
 @contextmanager
 def http_server(ci_url: str = "") -> Iterator[str]:
     port = free_port()
-    process = subprocess.Popen(
-        [*COMMAND, "--http", "--port", str(port)], env=os.environ | {"DEMO_CI_URL": ci_url}
-    )
-    try:
-        while True:
-            assert process.poll() is None, "the server exited"
-            with socket.socket() as probe:
-                if probe.connect_ex(("127.0.0.1", port)) == 0:
-                    break
-            time.sleep(0.05)
+    command = [*COMMAND, "--http", "--port", str(port)]
+    with running(command, port, {"DEMO_CI_URL": ci_url}):
         yield f"http://127.0.0.1:{port}/mcp"
-    finally:
-        process.terminate()
-        process.wait()
 
 
 @asynccontextmanager
