@@ -1,5 +1,6 @@
 """File parameters and results as an operation and its caller see them."""
 
+import gc
 import json
 import logging
 import os
@@ -403,6 +404,38 @@ async def test_a_cancelled_operation_keeps_its_file_to_the_end() -> None:
             go_on.set()
             eventually(lambda: files.opened[-1].file.closed)
     assert read == [b"a", b"bc"] * 2
+
+
+async def test_a_file_is_closed_if_the_call_is_cancelled_while_it_is_opened(
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    server = new_server()
+    group = server.group("one", "One.")
+    started, go_on = threading.Event(), threading.Event()
+
+    @server.op(group)
+    async def on_loop(file: InputFile) -> None:
+        """Read on the event loop."""
+        raise AssertionError("the call was cancelled")
+
+    class Slow(Recorded):
+        def open(self, uri: str, token: str | None) -> InputFile:
+            started.set()
+            go_on.wait(30)
+            return super().open(uri, token)
+
+    files = Slow()
+    use_files(files)
+    async with connect(server, Backend()) as session:
+        async with anyio.create_task_group() as calls:
+            calls.start_soon(session.call, group, "OnLoop", {"file": {"file": "a"}})
+            await anyio.to_thread.run_sync(started.wait, 30)
+            calls.cancel_scope.cancel()
+        await anyio.wait_all_tasks_blocked()
+        go_on.set()
+        eventually(lambda: files.opened and files.opened[0].file.closed)
+    gc.collect()
+    assert [str(warning.message) for warning in recwarn] == []
 
 
 def test_a_file_parameter_needs_a_group() -> None:

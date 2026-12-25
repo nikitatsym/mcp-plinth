@@ -3,7 +3,8 @@ import functools
 import inspect
 import operator
 import typing
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
+from concurrent.futures import Future
 from contextlib import ExitStack
 from dataclasses import dataclass
 from enum import Enum
@@ -124,24 +125,30 @@ def bind(
 async def call(operation: Operation, raw: dict[str, Any], hint: str) -> Any:
     if not takes_files(operation.params):
         return await invoke(operation.run, **bind(operation.name, operation.params, raw, hint))
-    result = await asyncio.to_thread(_call_with_files, operation, raw, hint)
-    return await result if inspect.isawaitable(result) else result
+    for_the_loop: Future[ExitStack] = Future()
+    try:
+        result = await asyncio.to_thread(_call_with_files, operation, raw, hint, for_the_loop)
+        return await result if inspect.isawaitable(result) else result
+    finally:
+        # A cancelled call may get here before the thread has opened the files: it closes them then.
+        for_the_loop.add_done_callback(lambda opened: opened.result().close())
 
 
-def _call_with_files(operation: Operation, raw: dict[str, Any], hint: str) -> Any:
+def _call_with_files(
+    operation: Operation, raw: dict[str, Any], hint: str, for_the_loop: Future[ExitStack]
+) -> Any:
     """Open the files, call the operation and close them, all in one worker thread.
 
     Cancelling the call does not stop the thread, so only the thread knows when it is done with
-    the files. An async operation takes them along to the event loop.
+    the files. Those of an async operation go to `for_the_loop`.
     """
     with ExitStack() as opened:
         result = operation.run(**bind(operation.name, operation.params, raw, hint, opened))
-        return _closing(opened.pop_all(), result) if inspect.isawaitable(result) else result
-
-
-async def _closing(opened: ExitStack, result: Awaitable[Any]) -> Any:
-    with opened:
-        return await result
+        if inspect.iscoroutine(result):
+            opened.callback(result.close)
+        if inspect.isawaitable(result):
+            for_the_loop.set_result(opened.pop_all())
+        return result
 
 
 async def invoke(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
