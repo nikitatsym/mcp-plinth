@@ -11,7 +11,7 @@ from .files import NAME_RULE, TakesUploads, current_files
 from .operation import Group, Operation, params_schema, shown_schema, takes_files
 
 SCHEMA_HINT = "Call operation='schema', params={{'op': {0!r}}} for the full JSON Schema."
-_SEARCH_HINT = "Call operation='help', params={'search': 'OpName'} for the parameters."
+_SEARCH_HINT = "Call operation='help', params={'search': '<OpName>'} for the parameters."
 
 # Examples use "$Name" for a checked reference or "<...>" for a placeholder.
 _LITERAL_NAME = re.compile(r"""\boperation["']?\s*[=:]\s*["'](?![$<])""")
@@ -106,7 +106,6 @@ class Catalog:
                     )
 
     def _help(self, search: str | None) -> str:
-        hint = SCHEMA_HINT.format("OpName")
         listed = self._listed()
         if not search:
             lines = [f"  {op.name} - {_summary(op)}" for op in listed.values()]
@@ -120,6 +119,7 @@ class Catalog:
                 elsewhere.setdefault(op.group.name, []).append(op.name)
         others = "; ".join(f"{group}: {', '.join(names)}" for group, names in elsewhere.items())
         if own:
+            hint = SCHEMA_HINT.format(own[0].name if len(own) == 1 else "<OpName>")
             text = (
                 f"{len(own)} of {len(listed)} operations in {self._group.name} "
                 f"matching {search!r}. {hint}\n{_render(own)}"
@@ -134,7 +134,7 @@ class Catalog:
         if op is None:
             return {
                 "operations": list(self._listed()),
-                "hint": "Pass params={'op': '<OpName>'} to get the full JSON Schema.",
+                "hint": SCHEMA_HINT.format("<OpName>"),
             }
         operation = self.find(op)
         schema = shown_schema(operation.params)

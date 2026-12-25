@@ -91,13 +91,10 @@ async def test_help_schema_and_errors_say_what_to_pass(
 async def test_an_upload_says_how_to_go_on(tmp_path: Path) -> None:
     links(tmp_path)
     async with connect(demo, DemoClient(settings=Settings())) as session:
-        found = await session.call(write, "help", {"search": "upload"})
         answer = json.loads(await session.call(write, "upload", {"name": "a.txt"}))
     saved = FileLinks(tmp_path, ORIGIN).save("a.txt", [b"a"])
-    for text in (found, answer["hint"], saved["hint"]):
-        assert '{"file": "<file>", "token": "<token>"}' in text
-        assert 'curl --fail-with-body -u "file:<token>"' in text
     for told in (answer, saved):
+        assert '{"file": "<file>", "token": "<token>"}' in told["hint"]
         assert told["token"] not in told["hint"]
 
 
@@ -199,7 +196,6 @@ async def test_upload_exists_only_where_it_is_needed(mode: Mode, tmp_path: Path)
             if mode is links and group is write:
                 assert json.loads(await session.call(group, "upload", {"name": "a.txt"}))["file"]
                 schema = json.loads(await session.call(group, "schema", {"op": "upload"}))
-                assert "curl" in schema["description"]
                 assert "255 bytes" in schema["properties"]["name"]["description"]
                 assert "upload" in names
                 assert "\n  upload - Get a link" in text

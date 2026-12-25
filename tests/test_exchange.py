@@ -94,8 +94,7 @@ def host(tmp_path: Path, ci: CI) -> Host:
 def curl(told: str, link: dict[str, Any], path: Path) -> subprocess.CompletedProcess[str]:
     """Run the command that the caller is told, with the values filled in."""
     (command,) = re.findall(r'curl .*? "<file>"', told)
-    values = {"<token>": link["token"], "<file>": link["file"]}
-    values |= {"report.pdf": str(path), "<path>": str(path)}
+    values = {"<token>": link["token"], "<file>": link["file"], "<path>": str(path)}
     words = shlex.split(command)
     for placeholder, value in values.items():
         words = [word.replace(placeholder, value) for word in words]
@@ -124,8 +123,9 @@ async def test_behind_a_gateway_files_go_by_links(host: Host, report: Path) -> N
             assert "browser" in fetched["hint"]
             assert fetched["token"] not in fetched["hint"]
             copy = report.with_name("copy.pdf")
-            assert curl(fetched["hint"], fetched, copy).returncode == 0
-            assert digest(copy) == digest(report)
+            for token, code in ((fetched["token"], 0), ("wrong", 22)):
+                assert curl(fetched["hint"], fetched | {"token": token}, copy).returncode == code
+                assert digest(copy) == digest(report), "a refusal has replaced the file"
 
             passed_on = await ask(session, write, "AttachmentAdd", file=file_param(fetched))
             assert passed_on["sha256"] == digest(report)

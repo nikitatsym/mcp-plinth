@@ -39,11 +39,12 @@ _CONTENT = "content"
 _PART = ".part"
 _SWEEP_INTERVAL = 60.0
 
-_SEND = 'curl --fail-with-body -u "file:<token>" -T report.pdf "<file>"'
+_SEND = 'curl --fail-with-body -u "file:<token>" -T "<path>" "<file>"'
 _PASS = '{"file": "<file>", "token": "<token>"}'
+# Here --fail-with-body would write the text of a refusal over a file that is already at <path>.
 _FETCH = (
     "To get the file, open the link in a browser and enter the token as the password, "
-    'or run curl --fail-with-body -u "file:<token>" -o "<path>" "<file>". '
+    'or run curl --fail -u "file:<token>" -o "<path>" "<file>". '
     f"To pass it to an operation, use {_PASS} as the file parameter."
 )
 
@@ -157,11 +158,7 @@ class FileLinks:
             self._recover(slot)
 
     def upload(self, name: str) -> dict[str, Any]:
-        """Get a link for sending one file.
-
-        Send it with curl --fail-with-body -u "file:<token>" -T report.pdf "<file>" and, if it
-        succeeds, pass {"file": "<file>", "token": "<token>"} as the file parameter of an operation.
-        """
+        """Get a link for sending one file. The answer has the command that sends it."""
         check_name(name)
         with self._new_slot() as slot:
             link = self._issue(slot, name, self._max_bytes)

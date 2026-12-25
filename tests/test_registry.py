@@ -327,7 +327,7 @@ async def test_help_without_a_search_is_a_short_list() -> None:
     async with connect(server, Backend()) as session:
         assert await session.call(group, "help") == (
             "3 operations available. "
-            "Call operation='help', params={'search': 'OpName'} for the parameters.\n"
+            "Call operation='help', params={'search': '<OpName>'} for the parameters.\n"
             "  Apply - Apply changes.\n"
             "  Find - Find changes in a window.\n"
             "  Sign - Sign changes."
@@ -359,6 +359,7 @@ def test_registered_operations_are_listed() -> None:
 async def test_help_search_points_to_other_groups() -> None:
     async with connect(demo, DemoClient(settings=Settings())) as session:
         found = await session.call(read, "help", {"search": "note"})
+        assert "operation='schema', params={'op': 'NoteList'}" in found
         assert "NoteList(" in found
         assert "BuildWait(" not in found
         assert "Also matching in other groups: demo_write: NoteCreate" in found
