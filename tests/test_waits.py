@@ -1,3 +1,4 @@
+import functools
 import json
 import threading
 import time
@@ -218,6 +219,18 @@ async def test_failed_enrichment_keeps_the_result(
     (event,) = reported()
     assert event["exception"]["values"][-1]["type"] == "KeyError"
     assert ".enrich KeyError" in event["tags"]["source"]
+
+
+class NoLog:
+    def __call__(self, *_: Any) -> None:
+        raise KeyError("log")
+
+
+@pytest.mark.parametrize("enrich", [NoLog(), functools.partial(NoLog())])
+async def test_any_callable_may_enrich(enrich: Callable[..., None]) -> None:
+    answer = await watch(waiting(Script(SUCCESS), enrich))
+    assert (answer["finished"], answer["result"]) == (True, SUCCESS)
+    assert answer["enrichment_error"].endswith("KeyError: 'log'")
 
 
 async def test_enrichment_comes_with_the_result() -> None:
