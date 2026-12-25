@@ -28,26 +28,25 @@ NO_ANSWER = (
     httpx2.ProxyError,
 )
 
-# A long text without spaces must not take quadratic time: `_URL` and `_RELATIVE_QUERY` start only
-# where a run of the characters before `://` or `?` begins, not at each of them.
-# Keeps scheme, host, numeric port and path; user info, query and fragment go.
-_URL = re.compile(
-    r"""(?ix)
+# A URL may contain an apostrophe or a comma, so these end it only together with a space, a mark
+# that a URL encodes, or the end of the text.
+_END = r"""(?='?[,:;)\]}]{0,3}(?:[\s"<>]|$))"""
+
+# These start at run boundaries, to avoid quadratic scans of long texts without spaces.
+# Scheme, host and numeric port stay; user info goes, as does a password without a host after it.
+# The next URL of a list without spaces must be left to a match of its own.
+_AUTHORITY = re.compile(
+    rf"""(?ix)
     (?<![a-z0-9+.-])([0-9+.-]*+[a-z][a-z0-9+.-]*+://)
-    (?:[^\s/?\#'"<>]*@)?
+    (?:[^\s/?\#"<>]*@)?
     (\[[^\s\]/?\#'"<>]*\]|[^\s:/?\#'"<>]*)
-    (:\d{1,5}(?![^\s/?\#'"<>]))?
-    [^\s/?\#'"<>]*
-    (/[^\s?\#'"<>]*)?
-    (?:[?\#][^\s'"<>]*)?
+    (:\d{{1,5}}(?=[/?\#]|','|{_END}))?
+    [^\s/?\#"<>]*?(?=[/?\#]|','|{_END})
     """
 )
-_RELATIVE_QUERY = re.compile(
-    r"""(?x)
-    (?<![^\s?,'"<>])([^\s?/,'"<>]*+/[^\s?,'"<>]*+)
-    \?[^\s,'"<>]*?(?=:?(?:[\s,'"<>]|$))
-    """
-)
+_QUERY = re.compile(rf"""(?<![^\s?"<>])([^\s?/"<>]*+/[^\s?"<>]*+)\?[^\s"<>]*?{_END}""")
+# Only in a whole URL: elsewhere `#` is the number of an issue.
+_FRAGMENT = re.compile(rf"""(?<![^\s#"<>])(?=[^\s#"<>]*://)([^\s#"<>]*+)#[^\s"<>]*?{_END}""")
 _AUTHORIZATION = re.compile(r"(?i)(authorization\s*[:=]\s*)(?:bearer|basic|token)\s+[^\s,;]+")
 # h11 quotes a header that it refuses, such as a token from the settings with a line break.
 _HEADER_VALUE = re.compile(
@@ -58,15 +57,16 @@ _SECRET_VALUE = re.compile(
     r"""(?ix)
     (["']?(?:authorization|token|api[_-]?key|client[_-]?secret|access[_-]?secret|
     password|credential|dsn)["']?[^\S\n]*[:=][^\S\n]*)
-    (?!["']?<token>)(?:["'][^"'\n]*["']|[^,\s}]+)
+    (?!["']?<token>)(?:"[^"\n]*"|'[^'\n]*'|[^,\s}]+)
     """
 )
 
 
 def redact(text: str) -> str:
-    """`text` without credentials and URL queries."""
-    text = _URL.sub(r"\1\2\3\4", text)
-    text = _RELATIVE_QUERY.sub(r"\1", text)
+    """`text` without URL queries and what looks like a credential, such as `token: ...`."""
+    text = _AUTHORITY.sub(r"\1\2\3", text)
+    text = _QUERY.sub(r"\1", text)
+    text = _FRAGMENT.sub(r"\1", text)
     text = _HEADER_VALUE.sub(r"\1<redacted>", text)
     text = _AUTHORIZATION.sub(r"\1<redacted>", text)
     return _SECRET_VALUE.sub(r"\1<redacted>", text)
