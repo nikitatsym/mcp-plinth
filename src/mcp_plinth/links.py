@@ -5,6 +5,7 @@ Each link has a subdirectory with its record and, once the file is complete, the
 
 import asyncio
 import base64
+import io
 import os
 import re
 import secrets
@@ -104,6 +105,18 @@ class _Space:
             self._used -= size
 
 
+class _HeldFile(io.BufferedReader):
+    """Keeps its link in use until it is closed."""
+
+    def __init__(self, raw: io.FileIO, hold: ExitStack) -> None:
+        self._hold = hold
+        super().__init__(raw)
+
+    def close(self) -> None:
+        with self._hold:
+            super().close()
+
+
 class FileLinks:
     """Pass it to `use_files`, and serve the files with `serve_in`, in the same process.
 
@@ -138,6 +151,7 @@ class FileLinks:
         self._ttl = ttl
         self._max_bytes = max_bytes
         self._in_use: Counter[str] = Counter()
+        self._in_use_lock = Lock()
         self._space = _Space(max_total_bytes)
         for slot in self._slots():
             self._recover(slot)
@@ -149,8 +163,8 @@ class FileLinks:
         succeeds, pass {"file": "<file>", "token": "<token>"} as the file parameter of an operation.
         """
         check_name(name)
-        slot = self._new_slot()
-        link = self._issue(slot, name, self._max_bytes)
+        with self._new_slot() as slot:
+            link = self._issue(slot, name, self._max_bytes)
         return {
             "file": self._url(slot, link),
             "token": link.token,
@@ -160,9 +174,7 @@ class FileLinks:
         }
 
     def save(self, name: str, chunks: Iterable[bytes]) -> dict[str, Any]:
-        slot = self._new_slot()
-        with self._space.for_a_file() as take, ExitStack() as on_failure:
-            on_failure.callback(shutil.rmtree, slot)
+        with self._space.for_a_file() as take, self._new_slot() as slot:
             with (slot / _CONTENT).open("xb") as file:
                 writer = Writer(file, self._max_bytes)
                 for chunk in chunks:
@@ -170,7 +182,6 @@ class FileLinks:
                     writer.write(chunk)
                 writer.sync()
             link = self._issue(slot, safe_name(name), None)
-            on_failure.pop_all()
         return {
             "file": self._url(slot, link),
             "token": link.token,
@@ -186,13 +197,16 @@ class FileLinks:
         if token is None:
             raise ToolError(f"The token of this link is missing. {self.takes}")
         link_id, _, name = uri.removeprefix(self._prefix).partition("/")
-        slot, link = self._find(link_id, unquote(name))
-        if not link.has_token(token.encode()):
-            raise ToolError(f"This is not the token of this link. {self.takes}")
-        try:
-            file = (slot / _CONTENT).open("rb")
-        except FileNotFoundError as exc:
-            raise ToolError(f"No file has been sent to this link yet. {self.takes}") from exc
+        with ExitStack() as hold:
+            hold.enter_context(self._using(link_id))
+            slot, link = self._find(link_id, unquote(name))
+            if not link.has_token(token.encode()):
+                raise ToolError(f"This is not the token of this link. {self.takes}")
+            try:
+                raw = io.FileIO(slot / _CONTENT)
+            except FileNotFoundError as exc:
+                raise ToolError(f"No file has been sent to this link yet. {self.takes}") from exc
+            file = _HeldFile(raw, hold.pop_all())
         return InputFile(link.name, os.fstat(file.fileno()).st_size, file)
 
     def serve_in(self, app: Starlette) -> None:
@@ -223,10 +237,10 @@ class FileLinks:
         app.router.lifespan_context = lifespan
 
     def sweep(self) -> None:
-        """Remove the links that have expired, except those that a request is using."""
+        """Remove the links that have expired, except those that are in use."""
         for slot in self._slots():
             try:
-                # In this order: a request marks the link first and checks the deadline after that.
+                # In this order: a user marks the link first and checks the deadline after that.
                 if self._is_over(slot) and slot.name not in self._in_use:
                     self._remove(slot)
             except (OSError, ValueError) as exc:
@@ -254,10 +268,15 @@ class FileLinks:
         self._space.free(size)
         shutil.rmtree(slot)
 
-    def _new_slot(self) -> Path:
+    @contextmanager
+    def _new_slot(self) -> Iterator[Path]:
+        """Removed if the link cannot be made: without a record, the sweep would leave it."""
         slot = self._directory / secrets.token_hex(16)
         slot.mkdir(mode=0o700)
-        return slot
+        with ExitStack() as on_failure:
+            on_failure.callback(shutil.rmtree, slot)
+            yield slot
+            on_failure.pop_all()
 
     def _issue(self, slot: Path, name: str, max_bytes: int | None) -> _Link:
         link = _Link(
@@ -312,18 +331,23 @@ class FileLinks:
         finally:
             task.cancel()
 
-    def _holding(self, app: ASGIApp) -> ASGIApp:
-        """Keep the sweep away from a link until the answer has been sent."""
-
-        async def hold(scope: Scope, receive: Receive, send: Send) -> None:
-            link_id = scope["path_params"]["id"]
+    @contextmanager
+    def _using(self, link_id: str) -> Iterator[None]:
+        """Keep the sweep away from a link, on the event loop and in the threads of operations."""
+        with self._in_use_lock:
             self._in_use[link_id] += 1
-            try:
-                await app(scope, receive, send)
-            finally:
+        try:
+            yield
+        finally:
+            with self._in_use_lock:
                 self._in_use[link_id] -= 1
                 if not self._in_use[link_id]:
                     del self._in_use[link_id]
+
+    def _holding(self, app: ASGIApp) -> ASGIApp:
+        async def hold(scope: Scope, receive: Receive, send: Send) -> None:
+            with self._using(scope["path_params"]["id"]):
+                await app(scope, receive, send)
 
         return hold
 

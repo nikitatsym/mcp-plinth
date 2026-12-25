@@ -259,6 +259,26 @@ async def test_a_link_may_expire_before_its_file_is_opened(
     assert not slot(tmp_path, link).exists()
 
 
+def test_an_expired_file_takes_space_until_its_last_reader_closes_it(tmp_path: Path) -> None:
+    links = FileLinks(tmp_path, ORIGIN, max_total_bytes=4)
+    link = links.save("a.txt", [b"1234"])
+    readers = [opened(links, link).file for _ in range(2)]
+    with pytest.raises(ToolError, match="not the token"):
+        links.open(link["file"], "wrong")
+    expire(tmp_path, link)
+    with pytest.raises(ToolError, match="has expired"):
+        opened(links, link)
+    for reader in readers:
+        links.sweep()
+        with pytest.raises(ToolError, match="There is no room"):
+            links.save("b.txt", [b"1"])
+        with reader:
+            assert reader.read() == b"1234"
+    links.sweep()
+    links.save("b.txt", [b"1234"])
+    assert not slot(tmp_path, link).exists()
+
+
 async def test_all_files_together_have_a_limit(tmp_path: Path) -> None:
     def limited() -> FileLinks:
         return FileLinks(tmp_path, ORIGIN, max_total_bytes=10)
@@ -378,6 +398,20 @@ def test_a_sweep_leaves_a_link_that_is_being_made(
     monkeypatch.setattr(Writer, "sync", sync_and_sweep)
     assert opened(links, links.save("a.txt", [b"a"])).file.read() == b"a"
     assert report_log.text == ""
+
+
+def test_a_link_that_cannot_be_made_leaves_nothing(
+    links: FileLinks, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def disk_is_full(_: Writer) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Writer, "sync", disk_is_full)
+    with pytest.raises(OSError, match="No space left"):
+        links.upload("a.txt")
+    with pytest.raises(OSError, match="No space left"):
+        links.save("a.txt", [b"a"])
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_restart_removes_only_what_is_unfinished(links: FileLinks, tmp_path: Path) -> None:
