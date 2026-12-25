@@ -28,10 +28,12 @@ NO_ANSWER = (
     httpx2.ProxyError,
 )
 
+# A long text without spaces must not take quadratic time: `_URL` and `_RELATIVE_QUERY` start only
+# where a run of the characters before `://` or `?` begins, not at each of them.
 # Keeps scheme, host, numeric port and path; user info, query and fragment go.
 _URL = re.compile(
     r"""(?ix)
-    ([a-z][a-z0-9+.-]*://)
+    (?<![a-z0-9+.-])([0-9+.-]*+[a-z][a-z0-9+.-]*+://)
     (?:[^\s/?\#'"<>]*@)?
     (\[[^\s\]/?\#'"<>]*\]|[^\s:/?\#'"<>]*)
     (:\d{1,5}(?![^\s/?\#'"<>]))?
@@ -40,7 +42,12 @@ _URL = re.compile(
     (?:[?\#][^\s'"<>]*)?
     """
 )
-_RELATIVE_QUERY = re.compile(r"(/[^\s?,'\"<>]*)\?[^\s,'\"<>]*?(?=:?(?:[\s,'\"<>]|$))")
+_RELATIVE_QUERY = re.compile(
+    r"""(?x)
+    (?<![^\s?,'"<>])([^\s?/,'"<>]*+/[^\s?,'"<>]*+)
+    \?[^\s,'"<>]*?(?=:?(?:[\s,'"<>]|$))
+    """
+)
 _AUTHORIZATION = re.compile(r"(?i)(authorization\s*[:=]\s*)(?:bearer|basic|token)\s+[^\s,;]+")
 # h11 quotes a header that it refuses, such as a token from the settings with a line break.
 _HEADER_VALUE = re.compile(

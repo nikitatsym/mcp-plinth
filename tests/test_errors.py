@@ -1,5 +1,6 @@
 import json
 import socket
+import time
 from collections.abc import Callable
 
 import httpx2
@@ -167,9 +168,11 @@ async def test_result_that_is_not_json_is_an_error() -> None:
         ("dsn postgres://u:p@ss@db/x", "dsn postgres://db/x"),
         ("postgres://u:s3cret/x", "postgres://u/x"),
         ("postgres://u:12345678/x", "postgres://u/x"),
+        ("2https://u:p@h.example/a", "2https://h.example/a"),
         ("'https://h.example?x=1'", "'https://h.example'"),
         ("GET /a/b?token=1, then", "GET /a/b, then"),
         ("GET /a/b?t=1:2: not found", "GET /a/b: not found"),
+        ("GET a/b?token=1, then", "GET a/b, then"),
         ("api_key=abc", "api_key=<redacted>"),
         ('{"client_secret": "a b", "id": 1}', '{"client_secret": <redacted>, "id": 1}'),
         ("authorization: Basic abc", "authorization: <redacted>"),
@@ -182,3 +185,34 @@ async def test_result_that_is_not_json_is_an_error() -> None:
 )
 def test_redact(text: str, expected: str) -> None:
     assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("start", "repeated"),
+    [
+        ("", "x"),
+        ("", "a1+.-"),
+        ("https://", "x"),
+        ("https://", "@"),
+        ("https://[", "x"),
+        ("", "/"),
+        ("", "/a"),
+        ("/a?", "x?"),
+        ("", "authorization"),
+        ("authorization", " "),
+        ("authorization: bearer", " "),
+        ("", "illegal header value "),
+        ("illegal header value '", "x\\'"),
+        ("", "token"),
+        ("token", " "),
+        ('token: "', "x"),
+    ],
+)
+def test_a_long_text_is_redacted_whole_and_soon(start: str, repeated: str) -> None:
+    text = start + repeated * (60_000 // len(repeated)) + " password=hunter2 the end"
+    began = time.process_time()
+    redacted = redact(text)
+    # Linear, it takes up to 20 ms; if a pattern tries every character anew, seconds.
+    assert time.process_time() - began < 1
+    assert "hunter2" not in redacted
+    assert redacted.endswith(" the end")
