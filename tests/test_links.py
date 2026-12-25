@@ -2,6 +2,7 @@
 
 import errno
 import json
+import os
 import socket
 import time
 from collections.abc import AsyncIterator, Callable
@@ -360,12 +361,18 @@ def test_a_link_that_cannot_be_removed_does_not_keep_the_others(
     for link in (stuck, *others):
         expire(tmp_path, link)
     (slot(tmp_path, broken) / "link.json").write_text(f'{{"token": "{broken["token"]}"')
-    slot(tmp_path, stuck).chmod(0o500)
+    unlink = Path.unlink
+
+    def unlink_unless_stuck(path: Path, missing_ok: bool = False) -> None:
+        if path.parent == slot(tmp_path, stuck):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        unlink(path, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink_unless_stuck)
     # The bad ones come first.
     listed = [slot(tmp_path, link) for link in (stuck, broken, *others)]
     monkeypatch.setattr(Path, "iterdir", lambda _: iter(listed))
     links.sweep()
-    slot(tmp_path, stuck).chmod(0o700)
     assert [path.exists() for path in listed] == [True, True, False, False]
     assert [(record.levelname, vars(record)["tackbox"]["tags"]) for record in report_log.records] == [
         ("ERROR", {"link": slot(tmp_path, stuck).name}),
@@ -637,11 +644,12 @@ async def test_every_name_that_is_accepted_or_made_has_a_working_link(
         assert (got.status_code, got.content) == (200, b"a")
 
 
-def test_a_wrong_configuration_is_refused(tmp_path: Path) -> None:
+def test_a_wrong_configuration_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for origin in ("", "files.example", f"{ORIGIN}/files", "file:///srv"):
         with pytest.raises(ValueError, match="not an origin"):
             FileLinks(tmp_path, origin)
-    (tmp_path / "read-only").mkdir(mode=0o500)
-    for name in ("absent", "read-only"):
-        with pytest.raises(ValueError, match="not a writable directory"):
-            FileLinks(tmp_path / name, ORIGIN)
+    with pytest.raises(ValueError, match="not a writable directory"):
+        FileLinks(tmp_path / "absent", ORIGIN)
+    monkeypatch.setattr("os.access", lambda _, mode: mode != os.W_OK)
+    with pytest.raises(ValueError, match="not a writable directory"):
+        FileLinks(tmp_path, ORIGIN)

@@ -1,5 +1,6 @@
 """File parameters and results as an operation and its caller see them."""
 
+import errno
 import gc
 import json
 import logging
@@ -241,7 +242,6 @@ REFUSED = [
     (local, "file:///{folder}", "There is no file"),
     (local, "file:///{folder}/pipe", "There is no file"),
     (local, "file:///{folder}/absent", "There is no file"),
-    (local, "file:///{folder}/secret", "Cannot read .*: Permission denied"),
     (links, "file:///etc/mcps.toml", "not a file link of this server"),
     (links, "file:///{folder}/part", "not a file link of this server"),
     (links, "/etc/mcps.toml", "not a file link of this server"),
@@ -255,7 +255,6 @@ REFUSED = [
 @pytest.mark.parametrize(("mode", "uri", "message"), REFUSED)
 async def test_other_uris_are_refused(mode: Mode, uri: str, message: str, tmp_path: Path) -> None:
     (tmp_path / "part").write_text("a truncated URI would lead here")
-    (tmp_path / "secret").touch(mode=0o000)
     os.mkfifo(tmp_path / "pipe")
     server, backend = new_server(), Backend()
     group = server.group("one", "One.")
@@ -273,6 +272,19 @@ async def test_other_uris_are_refused(mode: Mode, uri: str, message: str, tmp_pa
         with pytest.raises(ToolError, match=message):
             await session.call(group, "Take", {"file": passed})
     assert backend.calls == []
+
+
+def test_a_local_file_that_cannot_be_read_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "secret").touch()
+
+    def denied(*_: Any) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(Path, "open", denied)
+    with pytest.raises(ToolError, match=r"Cannot read .*/secret: Permission denied"):
+        LocalFiles(tmp_path).open((tmp_path / "secret").as_uri(), None)
 
 
 class Attachment(BaseModel):

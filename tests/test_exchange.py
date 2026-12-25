@@ -190,15 +190,16 @@ def peak_memory(process: Process) -> int:
 @pytest.mark.skipif(sys.platform != "linux", reason="peak memory is read from /proc")
 async def test_a_large_file_does_not_fill_the_memory(host: Host, report: Path) -> None:
     async def round_trip() -> None:
+        expected = digest(report)
         link = await ask(session, write, "upload", name=report.name)
         with report.open("rb") as file:
             httpx2.put(link["file"], auth=("file", link["token"]), content=file, timeout=60)
         attached = await ask(session, write, "AttachmentAdd", file=file_param(link))
-        assert attached["sha256"] == digest(report)
+        assert attached["sha256"] == expected
         fetched = await ask(session, read, "AttachmentGet", name=report.name)
         copy = report.with_name("copy.pdf")
         assert curl(fetched["hint"], fetched, copy).returncode == 0
-        assert digest(copy) == digest(report)
+        assert digest(copy) == expected
 
     size = 256 * 1024**2
     with host.process() as process:
