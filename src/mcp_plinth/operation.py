@@ -3,7 +3,7 @@ import functools
 import inspect
 import operator
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -13,7 +13,7 @@ from typing import Annotated, Any, Final, Never
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue, NoDefault
-from pydantic_core import core_schema, to_json
+from pydantic_core import InitErrorDetails, PydanticCustomError, core_schema, to_json
 
 from .files import FILE_SCHEMA, file_schema
 
@@ -94,6 +94,27 @@ def _without_unset(hint: Any) -> Any:
     return hint
 
 
+def _confused(sent: Any, got: Any, path: tuple[str | int, ...] = ()) -> Iterator[InitErrorDetails]:
+    """Errors for each true that was taken for 1, or 0 for false, and the other way round.
+
+    Pydantic finds the value of a `Literal` or an enum with `==`, in strict mode too.
+    """
+    if isinstance(sent, dict):
+        for name, value in sent.items():
+            inner = got.get(name) if isinstance(got, dict) else getattr(got, name, None)
+            yield from _confused(value, inner, (*path, name))
+    elif isinstance(sent, list) and isinstance(got, list | tuple):
+        for index, (value, inner) in enumerate(zip(sent, got, strict=False)):
+            yield from _confused(value, inner, (*path, index))
+    else:
+        taken = got.value if isinstance(got, Enum) else got
+        if sent == taken and isinstance(sent, bool) is not isinstance(taken, bool):
+            is_bool = isinstance(sent, bool)
+            wanted = "a number, not true or false" if is_bool else "true or false, not a number"
+            error = PydanticCustomError("bool_or_number", f"Input should be {wanted}")
+            yield InitErrorDetails(type=error, loc=path, input=sent)
+
+
 def bind(
     owner: str,
     model: type[BaseModel],
@@ -108,6 +129,8 @@ def bind(
     """
     try:
         validated = model.model_validate_json(to_json(raw), strict=True, context=opened)
+        if errors := list(_confused(raw, validated)):
+            raise ValidationError.from_exception_data(model.__name__, errors)
     except ValidationError as exc:
         lines = [f"Invalid params for {owner}:"]
         for error in exc.errors():
