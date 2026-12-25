@@ -266,6 +266,16 @@ async def test_a_link_may_expire_before_its_file_is_opened(
     assert not slot(tmp_path, link).exists()
 
 
+def test_a_symlink_in_place_of_a_file_is_not_opened(links: FileLinks, tmp_path: Path) -> None:
+    secret = tmp_path / "secret"
+    secret.write_text("a token of the process that runs operations")
+    link = links.upload("report.pdf")
+    (slot(tmp_path, link) / "content").symlink_to(secret)
+    with pytest.raises(OSError) as refused:
+        opened(links, link)
+    assert refused.value.errno == errno.ELOOP
+
+
 def test_a_sweep_sees_a_request_that_came_just_before_the_deadline(
     links: FileLinks, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -135,7 +135,7 @@ class FileLinks:
         if not link.has_token(token.encode()):
             raise ToolError(f"This is not the token of this link. {self.takes}")
         try:
-            file = (slot / _CONTENT).open("rb")
+            file = open(slot / _CONTENT, "rb", opener=_not_a_symlink)
         except FileNotFoundError as exc:
             raise ToolError(f"No file has been sent to this link yet. {self.takes}") from exc
         return InputFile(link.name, os.fstat(file.fileno()).st_size, file)
@@ -257,6 +257,11 @@ class FileLinks:
         if link.max_bytes is not None:
             raise Refused(404, "This link only takes a file, it does not return it.")
         return FileResponse(slot / _CONTENT, filename=link.name)
+
+
+def _not_a_symlink(path: str, flags: int) -> int:
+    # The process that shares the directory is public: broken into, it could point at our secrets.
+    return os.open(path, flags | os.O_NOFOLLOW)
 
 
 def _read(slot: Path) -> _Link:
