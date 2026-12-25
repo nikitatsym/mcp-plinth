@@ -74,7 +74,7 @@ async def test_readme_file_examples_work_together(example: SimpleNamespace, tmp_
         "report_crashes": report_crashes,
         "use_files": use_files,
     }
-    names = run(FILES, tmp_path / "files.py", names)
+    names = run(FILES, tmp_path / "files.py", names) | {"mcp": server.build()}
     names = run(HOST.replace("/srv/files", str(tmp_path)), tmp_path / "host.py", names)
 
     def service(request: httpx2.Request) -> httpx2.Response:

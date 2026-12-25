@@ -41,16 +41,16 @@ async def over_stdio(ci_url: str = "", **env: str) -> AsyncIterator[Session]:
 
 
 @contextmanager
-def http_server(ci_url: str = "") -> Iterator[str]:
+def http_server(*options: str, ci_url: str = "", **env: str) -> Iterator[str]:
     port = free_port()
-    command = [*COMMAND, "--http", "--port", str(port)]
-    with running(command, port, {"DEMO_CI_URL": ci_url}):
+    command = [*COMMAND, "--http", "--port", str(port), *options]
+    with running(command, port, {"DEMO_CI_URL": ci_url} | env):
         yield f"http://127.0.0.1:{port}/mcp"
 
 
 @asynccontextmanager
 async def over_http(ci_url: str = "") -> AsyncIterator[Session]:
-    with http_server(ci_url) as url:
+    with http_server(ci_url=ci_url) as url:
         async with Client(url) as client:
             yield Session(client)
 
@@ -176,7 +176,7 @@ async def test_polls_stop_when_the_connection_drops(ci: CI) -> None:
         },
     }
     accept = {"Accept": "application/json, text/event-stream"}
-    with http_server(ci.url) as url:
+    with http_server(ci_url=ci.url) as url:
         async with httpx2.AsyncClient(headers=accept) as http, anyio.create_task_group() as tasks:
 
             async def give_up_waiting() -> None:

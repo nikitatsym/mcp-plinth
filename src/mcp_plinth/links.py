@@ -1,7 +1,6 @@
 """Files behind a gateway: the caller sends and fetches them over HTTP, by links from the tools.
 
-Processes that run operations share a directory with the one that serves `FileLinks.app()`. Each
-link has a subdirectory with its record and, once the file is complete, the content.
+Each link has a subdirectory with its record and, once the file is complete, the content.
 """
 
 import asyncio
@@ -12,10 +11,11 @@ import secrets
 import shutil
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Iterable
-from contextlib import ExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -25,9 +25,9 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
-from starlette.routing import Route
+from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
-from tackbox_report import notify, report_error, report_panic
+from tackbox_report import report_error, report_panic
 
 from .files import InputFile, Refused, Writer, check_name, safe_name, too_large
 
@@ -61,10 +61,54 @@ class _Link(BaseModel):
         return secrets.compare_digest(token, self.token.encode())
 
 
-class FileLinks:
-    """Pass it to `use_files` where operations run, and serve `app()` where the caller can reach it.
+class _Space:
+    """What all files take together, the unfinished ones included. Many threads write them."""
 
-    `directory` is the same for both, `base_url` is the public origin of `app()`.
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._used = 0
+        self._lock = Lock()
+
+    def check(self, size: int) -> None:
+        if self._used + size > self._limit:
+            raise Refused(
+                507,
+                f"There is no room for this file: all files together may take {self._limit} bytes. "
+                "Each is removed when its link expires, so try again later.",
+            )
+
+    def add(self, size: int) -> None:
+        """Count a file that is there already, even over the limit."""
+        with self._lock:
+            self._used += size
+
+    @contextmanager
+    def for_a_file(self) -> Iterator[Callable[[int], None]]:
+        """Gives a function that takes space for a piece. If the file fails, all is free again."""
+        taken = 0
+
+        def take(size: int) -> None:
+            nonlocal taken
+            with self._lock:
+                self.check(size)
+                self._used += size
+            taken += size
+
+        with ExitStack() as on_failure:
+            on_failure.callback(lambda: self.free(taken))
+            yield take
+            on_failure.pop_all()
+
+    def free(self, size: int) -> None:
+        with self._lock:
+            self._used -= size
+
+
+class FileLinks:
+    """Pass it to `use_files`, and serve the files with `serve_in`, in the same process.
+
+    `directory` is for this object alone: what a crash has left unfinished there is removed now.
+    `base_url` is the public origin of the application that serves the files.
     """
 
     takes = (
@@ -77,7 +121,13 @@ class FileLinks:
     needs_token = True
 
     def __init__(
-        self, directory: Path, base_url: str, *, ttl: int = 3600, max_bytes: int = 2 * 1024**3
+        self,
+        directory: Path,
+        base_url: str,
+        *,
+        ttl: int = 3600,
+        max_bytes: int = 2 * 1024**3,
+        max_total_bytes: int = 20 * 1024**3,
     ) -> None:
         if not _ORIGIN.fullmatch(base_url):
             raise ValueError(f"{base_url!r} is not an origin such as https://files.example.com")
@@ -88,6 +138,9 @@ class FileLinks:
         self._ttl = ttl
         self._max_bytes = max_bytes
         self._in_use: Counter[str] = Counter()
+        self._space = _Space(max_total_bytes)
+        for slot in self._slots():
+            self._recover(slot)
 
     def upload(self, name: str) -> dict[str, Any]:
         """Get a link for sending one file.
@@ -108,11 +161,13 @@ class FileLinks:
 
     def save(self, name: str, chunks: Iterable[bytes]) -> dict[str, Any]:
         slot = self._new_slot()
-        with ExitStack() as on_failure:
+        with self._space.for_a_file() as take, ExitStack() as on_failure:
             on_failure.callback(shutil.rmtree, slot)
             with (slot / _CONTENT).open("xb") as file:
                 writer = Writer(file, self._max_bytes)
-                writer.write_all(chunks)
+                for chunk in chunks:
+                    take(len(chunk))
+                    writer.write(chunk)
                 writer.sync()
             link = self._issue(slot, safe_name(name), None)
             on_failure.pop_all()
@@ -135,44 +190,69 @@ class FileLinks:
         if not link.has_token(token.encode()):
             raise ToolError(f"This is not the token of this link. {self.takes}")
         try:
-            file = open(slot / _CONTENT, "rb", opener=_not_a_symlink)
+            file = (slot / _CONTENT).open("rb")
         except FileNotFoundError as exc:
             raise ToolError(f"No file has been sent to this link yet. {self.takes}") from exc
         return InputFile(link.name, os.fstat(file.fileno()).st_size, file)
 
-    def app(self) -> Starlette:
-        """The HTTP side, for one process. It also removes expired files, so do not mount it: a
-        mounted application has no lifespan.
+    def serve_in(self, app: Starlette) -> None:
+        """Serve the files at `/files/` of `app`, and remove the expired ones while it runs.
+
+        `app` is the one that the server runs: a mounted application has no lifespan.
         """
-        return Starlette(
+        files = Starlette(
             routes=[
                 Route(
-                    "/files/{id}/{name}",
+                    "/{id}/{name}",
                     self._serve,
                     methods=["GET", "PUT"],
                     middleware=[Middleware(self._holding)],
                 )
             ],
             exception_handlers={Refused: _refuse, ClientDisconnect: _drop, Exception: _crash},
-            lifespan=self._sweeping,
         )
+        # Before the routes of `app`, one of which may match every path.
+        app.router.routes.insert(0, Mount("/files", files))
+        inner = app.router.lifespan_context
+
+        @asynccontextmanager
+        async def lifespan(app: Starlette) -> AsyncIterator[Any]:
+            async with self._sweeping(), inner(app) as state:
+                yield state
+
+        app.router.lifespan_context = lifespan
 
     def sweep(self) -> None:
-        """Remove what has expired and what a crash left behind, except what `app()` is using."""
-        for slot in self._directory.iterdir():
-            if not _ID.fullmatch(slot.name):
-                continue
+        """Remove the links that have expired, except those that a request is using."""
+        for slot in self._slots():
             try:
                 # In this order: a request marks the link first and checks the deadline after that.
                 if self._is_over(slot) and slot.name not in self._in_use:
-                    shutil.rmtree(slot)
+                    self._remove(slot)
             except (OSError, ValueError) as exc:
                 # One bad link must not keep the others.
                 tags = {"link": slot.name}
-                if slot.exists():
-                    report_error("a file link cannot be removed", exc, tags, "files.remove-link")
-                else:
-                    notify("another process removed the file link", exc, tags, "files.link-gone")
+                report_error("a file link cannot be removed", exc, tags, "files.remove-link")
+
+    def _slots(self) -> Iterator[Path]:
+        return (path for path in self._directory.iterdir() if _ID.fullmatch(path.name))
+
+    def _recover(self, slot: Path) -> None:
+        """Keep what a stopped process has finished: links, and the files that they have."""
+        if not (slot / _RECORD).exists():
+            shutil.rmtree(slot)
+            return
+        for part in slot.glob(f"*{_PART}"):
+            part.unlink()
+        self._space.add(_size(slot / _CONTENT))
+
+    def _remove(self, slot: Path) -> None:
+        # The file goes first: if the rest fails and is tried again, it must not be counted twice.
+        content = slot / _CONTENT
+        size = _size(content)
+        content.unlink(missing_ok=True)
+        self._space.free(size)
+        shutil.rmtree(slot)
 
     def _new_slot(self) -> Path:
         slot = self._directory / secrets.token_hex(16)
@@ -186,7 +266,7 @@ class FileLinks:
             expires_at=int(time.time()) + self._ttl,
             max_bytes=max_bytes,
         )
-        # Appears whole or not at all: the sweep of another process may read it at any time.
+        # Appears whole or not at all, whenever the process dies.
         draft = slot / f"{_RECORD}.new"
         with draft.open("xb") as file:
             writer = Writer(file)
@@ -212,14 +292,11 @@ class FileLinks:
         return slot, link
 
     def _is_over(self, slot: Path) -> bool:
-        now = time.time()
-        if (slot / _RECORD).exists():
-            return _read(slot).expires_at <= now
-        # Another process is still making this link, or has died doing so.
-        return all(path.stat().st_mtime <= now - self._ttl for path in (slot, *slot.iterdir()))
+        # Without a record, the link is still being made.
+        return (slot / _RECORD).exists() and _read(slot).expires_at <= time.time()
 
     @asynccontextmanager
-    async def _sweeping(self, _: Starlette) -> AsyncIterator[None]:
+    async def _sweeping(self) -> AsyncIterator[None]:
         async def sweep_regularly() -> None:
             while True:
                 try:
@@ -230,8 +307,10 @@ class FileLinks:
                 await asyncio.sleep(_SWEEP_INTERVAL)
 
         task = asyncio.create_task(sweep_regularly())
-        yield
-        task.cancel()
+        try:
+            yield
+        finally:
+            task.cancel()
 
     def _holding(self, app: ASGIApp) -> ASGIApp:
         """Keep the sweep away from a link until the answer has been sent."""
@@ -253,15 +332,43 @@ class FileLinks:
         slot, link = await asyncio.to_thread(self._find, link_id, name)
         _check_token(request, link)
         if request.method == "PUT":
-            return await _receive(request, slot, link)
+            return await self._receive(request, slot, link)
         if link.max_bytes is not None:
             raise Refused(404, "This link only takes a file, it does not return it.")
         return FileResponse(slot / _CONTENT, filename=link.name)
 
+    async def _receive(self, request: Request, slot: Path, link: _Link) -> Response:
+        if link.max_bytes is None:
+            raise Refused(404, "This link only returns a file, it does not take one.")
+        taken = "This link has received its file already. Get a new one for another file."
+        if (slot / _CONTENT).exists():
+            raise Refused(409, taken)
+        declared = int(request.headers.get("content-length", 0))
+        if declared > link.max_bytes:
+            raise too_large(link.max_bytes)
+        self._space.check(declared)
+        # Each request writes its own part, so that two at once cannot mix.
+        part = slot / f"{secrets.token_hex(8)}{_PART}"
+        with self._space.for_a_file() as take, ExitStack() as cleanup:
+            cleanup.callback(part.unlink, missing_ok=True)
+            with part.open("xb") as file:
+                writer = Writer(file, link.max_bytes)
+                async for chunk in request.stream():
+                    take(len(chunk))
+                    await asyncio.to_thread(writer.write, chunk)
+                await asyncio.to_thread(writer.sync)
+            if link.expires_at <= time.time():
+                raise Refused(404, "This link expired while the file was being sent. Get a new one.")
+            try:
+                # Unlike a rename, it fails if another request was first.
+                (slot / _CONTENT).hardlink_to(part)
+            except FileExistsError as exc:
+                raise Refused(409, taken) from exc
+        return JSONResponse({"name": link.name} | writer.summary(), status_code=201)
 
-def _not_a_symlink(path: str, flags: int) -> int:
-    # The process that shares the directory is public: broken into, it could point at our secrets.
-    return os.open(path, flags | os.O_NOFOLLOW)
+
+def _size(path: Path) -> int:
+    return path.stat().st_size if path.exists() else 0
 
 
 def _read(slot: Path) -> _Link:
@@ -283,34 +390,6 @@ def _check_token(request: Request, link: _Link) -> None:
         raise Refused(401, refused) from exc
     if not link.has_token(password):
         raise Refused(401, refused)
-
-
-async def _receive(request: Request, slot: Path, link: _Link) -> Response:
-    if link.max_bytes is None:
-        raise Refused(404, "This link only returns a file, it does not take one.")
-    taken = "This link has received its file already. Get a new one for another file."
-    if (slot / _CONTENT).exists():
-        raise Refused(409, taken)
-    if int(request.headers.get("content-length", 0)) > link.max_bytes:
-        raise too_large(link.max_bytes)
-    # Each request writes its own part, so that two at once cannot mix.
-    part = slot / f"{secrets.token_hex(8)}{_PART}"
-    try:
-        with part.open("xb") as file:
-            writer = Writer(file, link.max_bytes)
-            async for chunk in request.stream():
-                await asyncio.to_thread(writer.write, chunk)
-            await asyncio.to_thread(writer.sync)
-        if link.expires_at <= time.time():
-            raise Refused(404, "This link expired while the file was being sent. Get a new one.")
-        try:
-            # Unlike a rename, it fails if another request was first.
-            (slot / _CONTENT).hardlink_to(part)
-        except FileExistsError as exc:
-            raise Refused(409, taken) from exc
-    finally:
-        part.unlink(missing_ok=True)
-    return JSONResponse({"name": link.name} | writer.summary(), status_code=201)
 
 
 async def _refuse(_: Request, exc: Exception) -> Response:

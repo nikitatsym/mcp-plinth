@@ -4,6 +4,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from .errors import APIError, error_text, redact
 from .files import InputFile, LocalFiles, use_files
+from .http import require_bearer_token
 from .links import FileLinks
 from .operation import ROOT, UNSET, Group, Operation, Unset
 from .reports import report_crashes
@@ -26,6 +27,7 @@ __all__ = [
     "error_text",
     "redact",
     "report_crashes",
+    "require_bearer_token",
     "use_files",
     "wait_until_done",
 ]

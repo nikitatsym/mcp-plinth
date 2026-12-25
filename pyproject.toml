@@ -17,6 +17,7 @@ dependencies = [
     "pydantic>=2.12",
     "starlette>=1.11.2",
     "tackbox-report>=0.2.0",
+    "uvicorn>=0.58",
 ]
 keywords = ["mcp", "model-context-protocol", "server", "ai", "agents"]
 

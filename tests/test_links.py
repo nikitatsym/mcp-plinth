@@ -2,11 +2,10 @@
 
 import errno
 import json
-import os
-import shutil
 import socket
 import time
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -16,9 +15,12 @@ import anyio
 import crash
 import httpx2
 import pytest
-from starlette.responses import FileResponse
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import FileResponse, PlainTextResponse, Response
+from starlette.routing import Mount, Route
 from starlette.types import Receive, Scope, Send
-from support import eventually, serving
+from support import application, eventually, serving
 
 from mcp_plinth import FileLinks, InputFile, ToolError
 from mcp_plinth.files import Writer
@@ -37,7 +39,7 @@ def links(tmp_path: Path) -> FileLinks:
 
 @pytest.fixture
 async def http(links: FileLinks) -> AsyncIterator[httpx2.AsyncClient]:
-    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(links.app())) as client:
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(application(links))) as client:
         yield client
 
 
@@ -57,13 +59,6 @@ def expire(directory: Path, link: dict[str, Any], seconds: int = 0) -> None:
     record = slot(directory, link) / "link.json"
     deadline = {"expires_at": int(time.time()) + seconds}
     record.write_text(json.dumps(json.loads(record.read_text()) | deadline))
-
-
-def age(path: Path) -> None:
-    """Make it look untouched for as long as a link lives."""
-    long_ago = time.time() - TTL - 1
-    for entry in (*path.iterdir(), path) if path.is_dir() else (path,):
-        os.utime(entry, (long_ago, long_ago))
 
 
 async def test_a_file_is_sent_and_fetched(links: FileLinks, http: httpx2.AsyncClient) -> None:
@@ -236,8 +231,6 @@ async def test_a_link_may_expire_while_its_file_is_being_sent(
             sending.start_soon(upload.run)
             await upload.half_sent.wait()
             await anyio.sleep(2)
-            # However long the sender pauses.
-            age(slot(tmp_path, link))
             links.sweep()
             assert list(slot(tmp_path, link).glob("*.part")), "removed while it is being sent"
             upload.go_on.set()
@@ -266,14 +259,57 @@ async def test_a_link_may_expire_before_its_file_is_opened(
     assert not slot(tmp_path, link).exists()
 
 
-def test_a_symlink_in_place_of_a_file_is_not_opened(links: FileLinks, tmp_path: Path) -> None:
-    secret = tmp_path / "secret"
-    secret.write_text("a token of the process that runs operations")
-    link = links.upload("report.pdf")
-    (slot(tmp_path, link) / "content").symlink_to(secret)
-    with pytest.raises(OSError) as refused:
-        opened(links, link)
-    assert refused.value.errno == errno.ELOOP
+async def test_all_files_together_have_a_limit(tmp_path: Path) -> None:
+    def limited() -> FileLinks:
+        return FileLinks(tmp_path, ORIGIN, max_total_bytes=10)
+
+    async def in_pieces() -> AsyncIterator[bytes]:
+        yield b"1234"
+        yield b"5"
+
+    async def unread() -> AsyncIterator[bytes]:
+        raise AssertionError("the body was read")
+        yield b""
+
+    links = limited()
+    saved, link = links.save("a.txt", [b"123456"]), links.upload("b.txt")
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(application(links))) as http:
+        for content, headers in ((unread(), {"Content-Length": "5"}), (in_pieces(), {})):
+            refused = await http.put(
+                link["file"], auth=login(link), content=content, headers=headers
+            )
+            assert refused.status_code == 507
+            assert "all files together may take 10 bytes" in refused.text
+            assert [path.name for path in slot(tmp_path, link).iterdir()] == ["link.json"]
+        with pytest.raises(ToolError, match="all files together may take 10 bytes"):
+            links.save("c.txt", [b"1234", b"5"])
+        assert len(list(tmp_path.iterdir())) == 2
+
+        # What was refused takes nothing.
+        assert (await http.put(link["file"], auth=login(link), content=b"1234")).status_code == 201
+    for full in (links, limited()):
+        with pytest.raises(ToolError, match="There is no room"):
+            full.save("c.txt", [b"1"])
+        expire(tmp_path, saved)
+        full.sweep()
+        expire(tmp_path, full.save("c.txt", [b"123456"]))
+        full.sweep()
+        saved = full.save("a.txt", [b"123456"])
+
+
+async def test_an_unfinished_upload_takes_space(tmp_path: Path) -> None:
+    links = FileLinks(tmp_path, ORIGIN, max_total_bytes=10)
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(application(links))) as http:
+        upload = Upload(http, links.upload("a.txt"), b"123456")
+        with anyio.fail_after(30):
+            async with anyio.create_task_group() as sending:
+                sending.start_soon(upload.run)
+                await upload.half_sent.wait()
+                with pytest.raises(ToolError, match="There is no room"):
+                    links.save("b.txt", [b"12345"])
+                upload.go_on.set()
+    assert upload.status == 507
+    links.save("b.txt", [b"1234567890"])
 
 
 def test_a_sweep_sees_a_request_that_came_just_before_the_deadline(
@@ -300,32 +336,23 @@ def test_a_link_that_cannot_be_removed_does_not_keep_the_others(
     reported: Callable[[], list[dict[str, Any]]],
 ) -> None:
     report_log.clear()
-    stuck, broken, vanished, *others = (links.save("a.txt", [b"a"]) for _ in range(5))
-    for link in (stuck, vanished, *others):
+    stuck, broken, *others = (links.save("a.txt", [b"a"]) for _ in range(4))
+    for link in (stuck, *others):
         expire(tmp_path, link)
     (slot(tmp_path, broken) / "link.json").write_text(f'{{"token": "{broken["token"]}"')
     slot(tmp_path, stuck).chmod(0o500)
-    remove = shutil.rmtree
-
-    def removed_by_another_process(path: Path) -> None:
-        remove(path)
-        if path == slot(tmp_path, vanished):
-            raise FileNotFoundError(path)
-
-    monkeypatch.setattr("mcp_plinth.links.shutil.rmtree", removed_by_another_process)
     # The bad ones come first.
-    listed = [slot(tmp_path, link) for link in (stuck, broken, vanished, *others)]
+    listed = [slot(tmp_path, link) for link in (stuck, broken, *others)]
     monkeypatch.setattr(Path, "iterdir", lambda _: iter(listed))
     links.sweep()
     slot(tmp_path, stuck).chmod(0o700)
-    assert [path.exists() for path in listed] == [True, True, False, False, False]
+    assert [path.exists() for path in listed] == [True, True, False, False]
     assert [(record.levelname, vars(record)["tackbox"]["tags"]) for record in report_log.records] == [
         ("ERROR", {"link": slot(tmp_path, stuck).name}),
         ("ERROR", {"link": slot(tmp_path, broken).name}),
-        ("WARNING", {"link": slot(tmp_path, vanished).name}),
     ]
     assert broken["token"] not in str([vars(record) for record in report_log.records])
-    # A repeated report is held back for a minute, and one that is not a failure is not sent.
+    # A repeated report is held back for a minute.
     (event,) = reported()
     assert event["tags"] == {"link": slot(tmp_path, stuck).name}
     assert event["exception"]["values"][-1]["type"] == "PermissionError"
@@ -333,23 +360,40 @@ def test_a_link_that_cannot_be_removed_does_not_keep_the_others(
 
 def test_only_what_is_over_is_removed(links: FileLinks, tmp_path: Path) -> None:
     (tmp_path / "lost+found").mkdir()
-    live, expired, abandoned = links.upload("a"), links.save("a", [b"a"]), links.upload("a")
-    # The deadline is in the record: neither an old directory nor a fresh one moves it.
-    age(slot(tmp_path, live))
+    live, expired = links.upload("a"), links.save("a", [b"a"])
     expire(tmp_path, expired)
-    # What a crash leaves: a part of an upload, and a file that has no record yet.
-    expire(tmp_path, abandoned)
-    (slot(tmp_path, abandoned) / "0.part").touch()
-    old, new = tmp_path / ("0" * 32), tmp_path / ("1" * 32)
-    for unfinished in (old, new):
-        unfinished.mkdir()
-        (unfinished / "content").touch()
-    age(old)
-    for path in (old, tmp_path / "lost+found"):
-        os.utime(path, (0, 0))
-
     links.sweep()
-    assert set(tmp_path.iterdir()) == {slot(tmp_path, live), new, tmp_path / "lost+found"}
+    assert set(tmp_path.iterdir()) == {slot(tmp_path, live), tmp_path / "lost+found"}
+
+
+def test_a_sweep_leaves_a_link_that_is_being_made(
+    links: FileLinks, monkeypatch: pytest.MonkeyPatch, report_log: pytest.LogCaptureFixture
+) -> None:
+    sync = Writer.sync
+
+    def sync_and_sweep(writer: Writer) -> None:
+        sync(writer)
+        links.sweep()
+
+    monkeypatch.setattr(Writer, "sync", sync_and_sweep)
+    assert opened(links, links.save("a.txt", [b"a"])).file.read() == b"a"
+    assert report_log.text == ""
+
+
+def test_a_restart_removes_only_what_is_unfinished(links: FileLinks, tmp_path: Path) -> None:
+    (tmp_path / "lost+found").mkdir()
+    cut_off, saved = links.upload("a.txt"), links.save("a.txt", [b"whole"])
+    (slot(tmp_path, cut_off) / "0.part").write_bytes(b"ha")
+    without_record = tmp_path / ("0" * 32)
+    without_record.mkdir()
+    (without_record / "content").write_bytes(b"ha")
+
+    restarted = FileLinks(tmp_path, ORIGIN)
+
+    kept = {slot(tmp_path, link) for link in (cut_off, saved)} | {tmp_path / "lost+found"}
+    assert set(tmp_path.iterdir()) == kept
+    assert [path.name for path in slot(tmp_path, cut_off).iterdir()] == ["link.json"]
+    assert opened(restarted, saved).file.read() == b"whole"
 
 
 async def test_the_application_removes_expired_files(
@@ -371,7 +415,7 @@ async def test_the_application_removes_expired_files(
     monkeypatch.setattr(links, "sweep", fail_once)
     link = links.upload("a.txt")
     expire(tmp_path, link)
-    app = links.app()
+    app = application(links)
     async with app.router.lifespan_context(app):
         with anyio.fail_after(5):
             while slot(tmp_path, link).exists():
@@ -379,6 +423,29 @@ async def test_the_application_removes_expired_files(
     assert "OSError: the disk is busy" in report_log.text
     (event,) = reported()
     assert event["exception"]["values"][-1]["value"] == "the disk is busy"
+
+
+def test_the_application_keeps_its_own_routes_and_lifespan(links: FileLinks) -> None:
+    stopped = False
+
+    @asynccontextmanager
+    async def lifespan(_: Starlette) -> AsyncIterator[dict[str, str]]:
+        nonlocal stopped
+        yield {"own": "of the application"}
+        stopped = True
+
+    async def own(request: Request) -> Response:
+        return PlainTextResponse(request.state.own)
+
+    app = Starlette(routes=[Mount("/", routes=[Route("/{path:path}", own)])], lifespan=lifespan)
+    links.serve_in(app)
+    link = links.save("a.txt", [b"a"])
+    with serving(app) as base:
+        for path in ("/", "/files", "/other/files/"):
+            assert httpx2.get(f"{base}{path}").text == "of the application"
+        got = httpx2.get(f"{base}{urlsplit(link['file']).path}", auth=login(link))
+        assert got.content == b"a"
+    assert stopped
 
 
 async def test_a_crash_is_reported_and_the_client_learns_nothing(
@@ -394,7 +461,7 @@ async def test_a_crash_is_reported_and_the_client_learns_nothing(
         raise OSError(errno.ENOSPC, "No space left on device")
 
     monkeypatch.setattr(Writer, "write", disk_is_full)
-    server = httpx2.ASGITransport(links.app(), raise_app_exceptions=False)
+    server = httpx2.ASGITransport(application(links), raise_app_exceptions=False)
     async with httpx2.AsyncClient(transport=server) as http:
         for method, link in (("GET", saved), ("PUT", sent)):
             answer = await http.request(method, link["file"], auth=login(link), content=b"a")
@@ -444,7 +511,7 @@ def test_a_client_that_leaves_a_download_is_not_reported(
     links = FileLinks(tmp_path, ORIGIN)
     # More than the buffers of a connection hold.
     link = links.save("a.bin", [bytes(1024**2)] * 64)
-    with serving(links.app()) as base:
+    with serving(application(links)) as base:
         with start(base, "GET", link, "\r\n") as connection:
             assert connection.recv(1000).startswith(b"HTTP/1.1 200")
             assert links._in_use
@@ -454,20 +521,22 @@ def test_a_client_that_leaves_a_download_is_not_reported(
 
 
 def test_a_broken_connection_leaves_the_link_open(
-    links: FileLinks,
     tmp_path: Path,
     capfd: pytest.CaptureFixture[str],
     reported: Callable[[], list[dict[str, Any]]],
 ) -> None:
+    whole = b"x" * 100
+    # The second upload fits only if the first one takes no space any more.
+    links = FileLinks(tmp_path, ORIGIN, max_total_bytes=len(whole))
     link = links.upload("a.txt")
     path = urlsplit(link["file"]).path
-    with serving(links.app()) as base:
+    with serving(application(links)) as base:
         with start(base, "PUT", link, "Content-Length: 100\r\n\r\nhalf"):
             eventually(lambda: list(slot(tmp_path, link).glob("*.part")))
         eventually(lambda: not list(slot(tmp_path, link).glob("*.part")))
-        answer = httpx2.put(f"{base}{path}", auth=login(link), content=b"whole")
+        answer = httpx2.put(f"{base}{path}", auth=login(link), content=whole)
     assert answer.status_code == 201
-    assert opened(links, link).file.read() == b"whole"
+    assert opened(links, link).file.read() == whole
     assert reported() == []
     assert "Traceback" not in capfd.readouterr().err
 
@@ -494,39 +563,15 @@ def test_a_crash_at_any_moment_leaves_an_open_link_or_a_whole_file(tmp_path: Pat
 def test_a_crash_while_a_link_is_made_leaves_only_what_is_removed(
     action: Callable[..., None], tmp_path: Path
 ) -> None:
-    links = FileLinks(tmp_path, ORIGIN, ttl=TTL)
     steps = 0
     while crash.dies(steps, tmp_path, action):
         steps += 1
+        restarted = FileLinks(tmp_path, ORIGIN)
         for made in tmp_path.iterdir():
-            links.sweep()
-            assert made.exists(), "removed while it is being made"
-            if (made / "link.json").exists():
-                expire(tmp_path, {"file": f"{made}/a.txt"})
-            age(made)
-        links.sweep()
+            expire(tmp_path, {"file": f"{made}/a.txt"})
+        restarted.sweep()
         assert list(tmp_path.iterdir()) == []
     assert steps
-
-
-def test_another_process_never_sees_half_a_record(
-    links: FileLinks, monkeypatch: pytest.MonkeyPatch, report_log: pytest.LogCaptureFixture
-) -> None:
-    write = Writer.write
-    halves: list[bytes] = []
-
-    def slowly(writer: Writer, chunk: bytes) -> None:
-        half = len(chunk) // 2
-        for part in (chunk[:half], chunk[half:]):
-            write(writer, part)
-            writer.sync()
-            links.sweep()
-            halves.append(part)
-
-    monkeypatch.setattr(Writer, "write", slowly)
-    links.upload("a.txt")
-    assert len(halves) == 2
-    assert report_log.text == ""
 
 
 def test_a_name_must_be_a_plain_file_name(links: FileLinks, tmp_path: Path) -> None:

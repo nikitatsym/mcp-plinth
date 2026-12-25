@@ -8,7 +8,6 @@ from typing import Any, Protocol
 import pydantic_core
 from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ContentBlock, TextContent, Tool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from tackbox_report import flush, report_panic
@@ -16,6 +15,7 @@ from tackbox_report import flush, report_panic
 from .catalog import SCHEMA_HINT, Catalog
 from .errors import error_text, is_refusal
 from .files import LocalFiles, current_files, use_files
+from .http import TOKEN_VARIABLE, serve_http, token_for
 from .operation import (
     ROOT,
     Group,
@@ -131,15 +131,21 @@ class Server[C: Client]:
         parser.add_argument(
             "--http",
             action="store_true",
-            help="serve streamable HTTP at /mcp instead of stdio, for a gateway in front",
+            help="serve streamable HTTP at /mcp instead of stdio; with the environment variable "
+            f"{TOKEN_VARIABLE} set, every request needs this token",
         )
-        parser.add_argument("--host", default="127.0.0.1", help="bind address for --http")
+        parser.add_argument(
+            "--host",
+            default="127.0.0.1",
+            help=f"bind address for --http; one that others can reach needs {TOKEN_VARIABLE}",
+        )
         parser.add_argument("--port", type=int, default=8000, help="port for --http")
         return parser
 
     def run(self, args: argparse.Namespace) -> None:
         """Check the client, then serve. Crashes are reported as `report_crashes` says."""
         report_crashes()
+        token = token_for(args.host) if args.http else None
         mcp = self.build()
         self.get_client().check()
         if not args.http:
@@ -150,14 +156,7 @@ class Server[C: Client]:
                 # The process ends now, and a report is sent in the background.
                 flush()
             return
-        # A gateway opens a session per call and forwards a Host the rebinding guard would refuse.
-        mcp.run(
-            "streamable-http",
-            host=args.host,
-            port=args.port,
-            stateless_http=True,
-            transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
-        )
+        serve_http(mcp, args.host, args.port, token)
 
     def main(self) -> None:
         """Entry point of a server without options of its own."""

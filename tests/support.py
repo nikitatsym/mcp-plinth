@@ -18,7 +18,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp
 
-from mcp_plinth import Server
+from mcp_plinth import FileLinks, Server
 
 
 class Settings:
@@ -88,6 +88,13 @@ class GlitchTip:
             return JSONResponse({})
 
         return Starlette(routes=[Route("/api/1/envelope/", envelope, methods=["POST"])])
+
+
+def application(links: FileLinks) -> Starlette:
+    """Serves only the files."""
+    app = Starlette()
+    links.serve_in(app)
+    return app
 
 
 def file_param(answer: Mapping[str, Any]) -> dict[str, Any]:

@@ -9,6 +9,7 @@ from typing import Any
 
 import anyio
 import httpx2
+from support import application
 
 from mcp_plinth import FileLinks
 
@@ -67,7 +68,7 @@ def receive(links: FileLinks, url: str, token: str) -> None:
             yield piece
 
     async def put() -> None:
-        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(links.app())) as http:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(application(links))) as http:
             answer = await http.put(url, auth=("file", token), content=body())
         assert answer.status_code == 201, answer.text
 

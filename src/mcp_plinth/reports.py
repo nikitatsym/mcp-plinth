@@ -8,7 +8,7 @@ from .errors import redact
 def report_crashes() -> None:
     """Send crashes to GlitchTip or Sentry if `SENTRY_DSN` or `GLITCHTIP_DSN` has its address.
 
-    `Server.run()` calls it. A host calls it once in each of its processes.
+    `Server.run()` calls it. A host calls it once, when it starts.
     """
     tackbox_report.init(
         tackbox_report.dsn_from_env(),

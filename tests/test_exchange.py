@@ -69,27 +69,21 @@ async def test_http_without_a_host_takes_no_files(ci: CI, report: Path) -> None:
 
 
 class Host:
-    """Two processes that share a directory: one runs operations, the other serves files."""
+    """A process that runs operations and serves files. Started again, it has the same address."""
 
     def __init__(self, directory: Path, ci: CI) -> None:
         self._directory, self._ci = directory, ci
         self._port = free_port()
 
-    def files(self) -> AbstractContextManager[Process]:
-        return self._process("files", self._port)
+    def process(self) -> AbstractContextManager[Process]:
+        script = str(Path(__file__).parent / "file_host.py")
+        command = [sys.executable, script, str(self._directory), str(self._port)]
+        return running(command, self._port, {"DEMO_CI_URL": self._ci.url})
 
     @asynccontextmanager
-    async def mcp(self) -> AsyncIterator[tuple[Session, Process]]:
-        port = free_port()
-        with self._process("mcp", port) as process:
-            async with Client(f"http://127.0.0.1:{port}/mcp") as client:
-                yield Session(client), process
-
-    def _process(self, role: str, port: int) -> AbstractContextManager[Process]:
-        script = str(Path(__file__).parent / "file_host.py")
-        origin = f"http://127.0.0.1:{self._port}"
-        command = [sys.executable, script, role, str(self._directory), origin, str(port)]
-        return running(command, port, {"DEMO_CI_URL": self._ci.url})
+    async def session(self) -> AsyncIterator[Session]:
+        async with Client(f"http://127.0.0.1:{self._port}/mcp") as client:
+            yield Session(client)
 
 
 @pytest.fixture
@@ -108,9 +102,9 @@ def curl(told: str, link: dict[str, Any], path: Path) -> subprocess.CompletedPro
     return subprocess.run([*words, "--silent"], capture_output=True, text=True, check=False)
 
 
-async def test_behind_a_gateway_files_go_by_links(host: Host, report: Path, tmp_path: Path) -> None:
-    with host.files():
-        async with host.mcp() as (session, _):
+async def test_behind_a_gateway_files_go_by_links(host: Host, report: Path) -> None:
+    with host.process():
+        async with host.session() as session:
             schema = await ask(session, write, "schema", op="ReportAttach")
             send = schema["$defs"]["InputFile"]["description"]
             link = await ask(session, write, "upload", name=report.name)
@@ -153,34 +147,37 @@ def put_half(link: dict[str, Any]) -> socket.socket:
     return connection
 
 
-async def test_each_process_works_while_the_other_is_down(
+async def test_links_outlive_a_restart_in_the_middle_of_an_upload(
     host: Host, report: Path, tmp_path: Path
 ) -> None:
     def put(link: dict[str, Any]) -> int:
         body = report.read_bytes()
         return httpx2.put(link["file"], auth=("file", link["token"]), content=body).status_code
 
-    async with host.mcp() as (session, _):
-        with host.files() as files:
+    with host.process() as process:
+        async with host.session() as session:
             ready = await ask(session, write, "upload", name=report.name)
             assert put(ready) == 201
+            await ask(session, write, "AttachmentAdd", file=file_param(ready))
+            fetched = await ask(session, read, "AttachmentGet", name=report.name)
             broken = await ask(session, write, "upload", name=report.name)
-            with put_half(broken):
-                eventually(lambda: list(tmp_path.glob("*/*.part")))
-                files.kill()
-                files.wait()
-        assert list(tmp_path.glob("*/*.part")), "the process was not killed in the middle"
-        attached = await ask(session, write, "AttachmentAdd", file=file_param(ready))
-        assert attached["sha256"] == digest(report)
-        with pytest.raises(ToolError, match="No file has been sent"):
-            await session.call(write, "AttachmentAdd", {"file": file_param(broken)})
-        fetched = await ask(session, read, "AttachmentGet", name=report.name)
+        with put_half(broken):
+            eventually(lambda: list(tmp_path.glob("*/*.part")))
+            process.kill()
+            process.wait()
+    assert list(tmp_path.glob("*/*.part")), "the process was not killed in the middle"
 
-    with host.files():
+    with host.process():
+        async with host.session() as session:
+            with pytest.raises(ToolError, match="No file has been sent"):
+                await session.call(write, "AttachmentAdd", {"file": file_param(broken)})
+            assert put(broken) == 201
+            for link in (ready, broken):
+                attached = await ask(session, write, "AttachmentAdd", file=file_param(link))
+                assert attached["sha256"] == digest(report)
         copy = report.with_name("copy.pdf")
         assert curl(fetched["hint"], fetched, copy).returncode == 0
         assert digest(copy) == digest(report)
-        assert put(broken) == 201
 
 
 def peak_memory(process: Process) -> int:
@@ -204,13 +201,11 @@ async def test_a_large_file_does_not_fill_the_memory(host: Host, report: Path) -
         assert digest(copy) == digest(report)
 
     size = 256 * 1024**2
-    with host.files() as files:
-        async with host.mcp() as (session, mcp):
+    with host.process() as process:
+        async with host.session() as session:
             await round_trip()
-            before = [peak_memory(process) for process in (files, mcp)]
+            before = peak_memory(process)
             with report.open("r+b") as file:
                 file.truncate(size)
             await round_trip()
-            after = [peak_memory(process) for process in (files, mcp)]
-    growth = [new - old for old, new in zip(before, after, strict=True)]
-    assert max(growth) < size // 8
+            assert peak_memory(process) - before < size // 8

@@ -86,14 +86,33 @@ main = server.main
   `server.operations` holds all that are registered.
 - **Errors** are refusals or crashes, see [below](#errors).
 - **Blocking operations** run in a worker thread, async ones on the event loop.
-- **Running**: `main` serves stdio, or streamable HTTP with `--http`. HTTP has
-  no authentication and accepts any `Host`: keep the port private, behind an
-  authenticating gateway.
+- **Running**: `main` serves stdio, or streamable HTTP with `--http`, see
+  [below](#http).
 - **Hosting**: export `mcp`, `Settings`, `client_var` and one `*Client` in
   `__all__`. A host that serves several instances sets `client_var` around each
   request.
 - **Testing**: `mcp_plinth.testing.connect(server, client)` opens an MCP session
   in the test process. Its calls may come from any task or thread.
+
+## HTTP
+
+`--http` serves at `http://127.0.0.1:8000/mcp`; `--host` and `--port` change
+that. Who may call depends on the environment variable `MCP_BEARER_TOKEN`:
+
+- Without it, only programs on this machine: the server refuses to start on an
+  address other than `127.0.0.1`, `localhost` and `::1`, and refuses requests
+  that a web site makes through a browser, which have a foreign `Host` or
+  `Origin`.
+- With it, whoever sends `Authorization: Bearer <token>`; others get 401. The
+  address may be any, also behind a proxy.
+
+For access from another machine use HTTPS, for example from a reverse proxy:
+over plain HTTP anyone on the way can read the token.
+
+A host asks for a token with `require_bearer_token(app, token)`, which wraps any
+ASGI application. Behind a proxy it also has to turn off the check of `Host` in
+the SDK, with the `transport_security` of `streamable_http_app`: do that only
+together with a token.
 
 ## Errors
 
@@ -127,8 +146,8 @@ client of that request gets a plain 500.
 
 - A server needs only the variable: `Server.run()`, and so `main`, turns the
   reports on.
-- A host calls `report_crashes()` once in each of its processes. Importing the
-  library or a server turns nothing on.
+- A host calls `report_crashes()` once. Importing the library or a server turns
+  nothing on.
 - An event has the exceptions, the lines of code around and the names of the
   server and the operation. It has no local variables: in a host, they hold the
   credentials of all services.
@@ -215,17 +234,24 @@ groups that take files.
 
 ### Hosting files
 
-A host behind a gateway runs two processes that share a directory. Only the one
-that serves files needs to be public, and it needs no credentials of the
-services.
+A host behind a gateway serves the files itself, in the application that has its
+servers:
 
 ```python
-report_crashes()  # in both processes
+report_crashes()
 files = FileLinks(Path("/srv/files"), "https://files.example.com")
-use_files(files)  # in the process that runs operations, once for all its servers
-app = files.app()  # in the process that serves files, to run with uvicorn
+use_files(files)  # once, for all servers of the process
+app = mcp.streamable_http_app()  # or a Starlette application of your own
+files.serve_in(app)
 ```
 
+- `serve_in` adds the path `/files/` in front of the routes of the application,
+  and removes expired files while it runs. Give it the application that you run
+  with uvicorn: one that is mounted into another has no lifespan, so its files
+  would never be removed.
+- Only `/files/` has to be reachable for the caller. If the rest asks for a
+  [bearer token](#http), wrap the routes and not the whole application: each
+  file has a token of its own.
 - The caller sends and fetches a file at `/files/<id>/<name>` with `PUT` and
   `GET`. Its token is the password of HTTP Basic, with any user name. A link
   from `upload` takes one file and does not return it.
@@ -234,16 +260,19 @@ app = files.app()  # in the process that serves files, to run with uvicorn
   of the host accepts it.
 - The log of a refused call has no token: it names the wrong parameters without
   their values.
-- A link lives for an hour and a file has at most 2 GiB; `ttl` and `max_bytes`
-  change that. The total size is not limited.
-- `app` removes expired files, but not while it receives or returns them. Run it
-  in one process and do not mount it into another application, whose lifespan
-  would replace its own. A link that cannot be removed is reported and tried
-  again every minute.
+- A link lives for an hour, a file has at most 2 GiB, and all files together,
+  unfinished uploads included, at most 20 GiB. `ttl`, `max_bytes` and
+  `max_total_bytes` change that. An operation whose file does not fit is refused.
+- An expired file stays while it is being received or returned. A link that
+  cannot be removed is reported and tried again every minute.
+- The directory belongs to one `FileLinks` in one process. Links and complete
+  files outlive a restart. An upload that it cut off can be repeated with the
+  same link.
 - Answers: 401 without the right token, 404 for an unknown or expired link, 409
-  for a second file, 413 for a file over the limit.
-- After an update that changes the layout of the directory, start both
-  processes with an empty one.
+  for a second file, 413 for a file over its limit, 507 if there is no room for
+  it among the others.
+- After an update that changes the layout of the directory, start with an empty
+  one.
 
 ## Development
 
