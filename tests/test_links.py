@@ -575,10 +575,32 @@ def test_a_crash_while_a_link_is_made_leaves_only_what_is_removed(
 
 
 def test_a_name_must_be_a_plain_file_name(links: FileLinks, tmp_path: Path) -> None:
-    for name in ("a/b.txt", "..", "", "x" * 256):
+    for name in ("a/b.txt", "a\nb.txt", "a.txt\n", "a\0.txt", "a\ud800.txt", "..", "", "x" * 256):
         with pytest.raises(ToolError, match="is not accepted. A plain file name"):
             links.upload(name)
     assert list(tmp_path.iterdir()) == []
+
+
+async def test_every_name_that_is_accepted_or_made_has_a_working_link(
+    links: FileLinks, http: httpx2.AsyncClient
+) -> None:
+    ascii_ = "".join(map(chr, range(128)))
+    accepted = ascii_.translate(dict.fromkeys(map(ord, "/\\\0\n")))
+    sent = links.upload(accepted)
+    assert (await http.put(sent["file"], auth=login(sent), content=b"a")).status_code == 201
+    assert opened(links, sent).name == accepted
+
+    for from_service, made in (
+        (ascii_, ascii_.translate(dict.fromkeys(map(ord, "/\\\0\n"), "_"))),
+        ("a\nb.txt", "a_b.txt"),
+        ("a.txt\n", "a.txt_"),
+        ("\udcff.txt", "_.txt"),
+        ("\n", "_"),
+    ):
+        saved = links.save(from_service, [b"a"])
+        assert saved["name"] == made
+        got = await http.get(saved["file"], auth=login(saved))
+        assert (got.status_code, got.content) == (200, b"a")
 
 
 def test_a_wrong_configuration_is_refused(tmp_path: Path) -> None:

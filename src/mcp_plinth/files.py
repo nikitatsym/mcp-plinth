@@ -6,6 +6,7 @@ Operations do not know where the files are: the program that starts the server c
 
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import Iterable
@@ -23,8 +24,10 @@ _MAX_NAME_BYTES = 255
 
 NAME_RULE: Final = (
     f"A plain file name such as report.pdf: at most {_MAX_NAME_BYTES} bytes in UTF-8, "
-    "without / and \\, not . or .."
+    "without /, \\, line feeds and null characters, not . or .."
 )
+# The route of a link does not match a line feed, and a lone surrogate has no bytes in UTF-8.
+_NOT_IN_A_NAME = re.compile(r"[/\\\x00\n\ud800-\udfff]")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -238,9 +241,7 @@ class Writer:
 
 def safe_name(name: str) -> str:
     """`name` as a plain file name: a service may return one with slashes."""
-    for char in "/\\\0":
-        name = name.replace(char, "_")
-    name = name.encode()[:_MAX_NAME_BYTES].decode(errors="ignore")
+    name = _NOT_IN_A_NAME.sub("_", name).encode()[:_MAX_NAME_BYTES].decode(errors="ignore")
     return "file" if name in ("", ".", "..") else name
 
 
