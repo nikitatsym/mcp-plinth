@@ -446,6 +446,34 @@ async def test_a_file_is_closed_if_the_call_is_cancelled_while_it_is_opened(
     assert [str(warning.message) for warning in recwarn] == []
 
 
+async def test_an_operation_fails_if_its_file_cannot_be_closed() -> None:
+    server = new_server()
+    group = server.group("one", "One.")
+
+    @server.op(group)
+    def blocking(file: InputFile) -> None:
+        """Take a file in a worker thread."""
+
+    @server.op(group)
+    async def on_loop(file: InputFile) -> None:
+        """Take a file on the event loop."""
+
+    class Unclosable(BytesIO):
+        def close(self) -> None:
+            super().close()
+            raise OSError("the disk is gone")
+
+    class Broken(Recorded):
+        def open(self, uri: str, token: str | None) -> InputFile:
+            return InputFile(uri, 3, Unclosable(b"abc"))
+
+    use_files(Broken())
+    async with connect(server, Backend()) as session:
+        for operation in ("Blocking", "OnLoop"):
+            with pytest.raises(ToolError, match="the disk is gone"):
+                await session.call(group, operation, {"file": {"file": "a"}})
+
+
 def test_a_file_parameter_needs_a_group() -> None:
     def take(file: InputFile) -> None:
         """Take a file."""

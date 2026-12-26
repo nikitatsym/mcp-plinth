@@ -171,8 +171,12 @@ async def call(operation: Operation, raw: dict[str, Any], hint: str) -> Any:
         result = await asyncio.to_thread(_call_with_files, operation, raw, hint, for_the_loop)
         return await result if inspect.isawaitable(result) else result
     finally:
-        # A cancelled call may get here before the thread has opened the files: it closes them then.
-        for_the_loop.add_done_callback(lambda opened: opened.result().close())
+        if for_the_loop.done():
+            for_the_loop.result().close()
+        else:
+            # A cancelled call may get here before the thread has opened the files: it closes them
+            # then. Not the way for the others: an error in a callback is only logged.
+            for_the_loop.add_done_callback(lambda opened: opened.result().close())
 
 
 def _call_with_files(
