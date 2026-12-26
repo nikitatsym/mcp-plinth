@@ -226,11 +226,18 @@ class NoLog:
         raise KeyError("log")
 
 
-@pytest.mark.parametrize("enrich", [NoLog(), functools.partial(NoLog())])
-async def test_any_callable_may_enrich(enrich: Callable[..., None]) -> None:
+@pytest.mark.parametrize(
+    ("enrich", "error"),
+    [
+        (NoLog(), "KeyError: 'log'"),
+        (functools.partial(NoLog()), "KeyError: 'log'"),
+        (dict.__getitem__, "TypeError: "),
+    ],
+)
+async def test_any_callable_may_enrich(enrich: Callable[..., None], error: str) -> None:
     answer = await watch(waiting(Script(SUCCESS), enrich))
     assert (answer["finished"], answer["result"]) == (True, SUCCESS)
-    assert answer["enrichment_error"].endswith("KeyError: 'log'")
+    assert error in answer["enrichment_error"]
 
 
 async def test_enrichment_comes_with_the_result() -> None:

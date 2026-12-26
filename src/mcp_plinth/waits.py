@@ -97,9 +97,11 @@ async def _enrich(answer: dict[str, Any], enrich: Callable[[Any, dict[str, Any]]
         if is_refusal(exc):
             _log.warning("enrichment failed: %s", answer["enrichment_error"])
         else:
-            # A partial or an object with `__call__` has no name of its own.
-            name = getattr(enrich, "__qualname__", type(enrich).__qualname__)
-            report_panic(f"{enrich.__module__}.{name} {type(exc).__name__}", exc)
+            # A partial has no name of its own, and a method of a built-in type has no module.
+            kind = type(enrich)
+            name = getattr(enrich, "__qualname__", kind.__qualname__)
+            module = getattr(enrich, "__module__", None) or kind.__module__
+            report_panic(f"{module}.{name} {type(exc).__name__}", exc)
     else:
         del answer["enrichment_error"]
     # Not earlier: after a timeout the thread may still be writing to extras.
