@@ -2,6 +2,7 @@
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from .brief import brief_max, brief_of, with_brief
 from .errors import APIError, error_text, redact
 from .files import InputFile, LocalFiles, use_files
 from .http import require_bearer_token
@@ -24,10 +25,13 @@ __all__ = [
     "Server",
     "ToolError",
     "Unset",
+    "brief_max",
+    "brief_of",
     "error_text",
     "redact",
     "report_crashes",
     "require_bearer_token",
     "use_files",
     "wait_until_done",
+    "with_brief",
 ]

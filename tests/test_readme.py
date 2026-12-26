@@ -40,21 +40,32 @@ def service(request: httpx2.Request) -> httpx2.Response:
             return httpx2.Response(200, json=["3 notes"])
         case "/files/7":
             return httpx2.Response(200, content=b"from the service")
+        case "/notes/latest":
+            texts = ["<brief>milk</brief> and more", "no summary"]
+            rows = [{"id": number, "text": text} for number, text in enumerate(texts)]
+            return httpx2.Response(200, json=rows)
     return httpx2.Response(200, json=[str(request.url)])
 
 
-@pytest.fixture(params=["as in the README", "with the additions"])
+ADDITIONS = {
+    "as in the README": (),
+    "with the additions": ("waiting", "files"),
+    "with summaries": ("brief",),
+}
+
+
+@pytest.fixture(params=ADDITIONS)
 def notes(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Any]:
     code = example("README.md")
-    if request.param == "with the additions":
-        added = "\n\n".join(example(f"docs/{name}.md") for name in ("waiting", "files"))
-        assert code.count(BUILD) == 1
-        code = code.replace(BUILD, f"{added}\n\n{BUILD}")
+    assert code.count(BUILD) == 1
+    added = [example(f"docs/{name}.md") for name in ADDITIONS[request.param]]
+    code = code.replace(BUILD, "\n\n".join([*added, BUILD]))
     (tmp_path / "notes_mcp.py").write_text(code)
     monkeypatch.syspath_prepend(tmp_path)
     monkeypatch.setenv("NOTES_URL", "https://n.example")
+    monkeypatch.delenv("MCP_BRIEF_MAX", raising=False)
     module = importlib.import_module("notes_mcp")
     exported: dict[str, Any] = {name: getattr(module, name) for name in module.__all__}
     client = exported["NotesClient"](settings=exported["Settings"]())
@@ -72,6 +83,17 @@ async def test_the_server_works(notes: Any) -> None:
     assert listed == '["https://n.example/notes?state=open"]'
     with pytest.raises(Exception, match="API 503 GET /version: maintenance"):
         notes.client_var.get().check()
+
+
+@pytest.mark.parametrize("notes", ["with summaries"], indirect=True)
+async def test_the_summaries_work(notes: Any) -> None:
+    async with Client(notes.mcp) as connection:
+        session = Session(connection)
+        with pytest.raises(ToolError, match="must contain a <brief>summary</brief>"):
+            await session.call("notes_write", "NoteCreate", {"text": "milk"})
+        await session.call("notes_write", "NoteCreate", {"text": "<brief>milk</brief>"})
+        latest = json.loads(await session.call("notes_read", "NoteLatest"))
+    assert latest == [{"id": 0, "brief": "milk"}, {"id": 1, "brief": None}]
 
 
 @pytest.mark.parametrize("notes", ["with the additions"], indirect=True)

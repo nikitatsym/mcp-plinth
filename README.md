@@ -80,6 +80,7 @@ Put the address of a running service into `NOTES_URL` and start
 
 More: [files](https://github.com/nikitatsym/mcp-plinth/blob/main/docs/files.md),
 [waiting for a job](https://github.com/nikitatsym/mcp-plinth/blob/main/docs/waiting.md),
+[summaries of long texts](https://github.com/nikitatsym/mcp-plinth/blob/main/docs/brief.md),
 [errors and GlitchTip](https://github.com/nikitatsym/mcp-plinth/blob/main/docs/errors.md),
 [several servers in one host](https://github.com/nikitatsym/mcp-plinth/blob/main/docs/hosting.md).
 
