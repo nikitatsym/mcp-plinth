@@ -8,7 +8,7 @@ from demo_mcp import DemoClient, Settings
 from demo_mcp.operations import read
 from demo_mcp.operations import server as demo
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, create_model, with_config
+from pydantic import BaseModel, ConfigDict, Field, create_model, with_config
 from support import Backend, new_server
 
 from mcp_plinth import ROOT, Operation, Server
@@ -107,6 +107,12 @@ class Item(BaseModel):
     level: Literal[1, 2] = 1
 
 
+class Ranked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    level: Literal[1, 2] = Field(alias="rank")
+
+
 @with_config(ConfigDict(extra="forbid"))
 class Scale(TypedDict):
     level: Level
@@ -151,6 +157,9 @@ def taking(kind: Any) -> tuple[Server[Backend], Backend]:
         (list[Item], [{"level": 1}, {"level": True}], (1, "level")),
         (tuple[Level, ...], [1, True], (1,)),
         (Scale, {"level": True}, ("level",)),
+        (Ranked, {"rank": True}, ("rank",)),
+        (set[Literal[1, 2]], [2, True], (1,)),
+        (frozenset[Level], [True], (0,)),
         (list[int], [1, True], (1,)),
         (dict[str, bool], {"on": 1}, ("on",)),
         (list[Item], [{"count": 1}, {"count": "1"}], (1, "count")),
@@ -187,6 +196,9 @@ async def test_a_value_of_another_type_is_refused(
         (Scale, {"level": 1}, {"level": Level.LOW}),
         (float, 2, 2.0),
         (list[Item], [{"level": 2}], [Item(level=2)]),
+        (Ranked, {"rank": 1}, Ranked(rank=1)),
+        (set[Level], [1], {Level.LOW}),
+        (set[bool | int], [True, 2], {True, 2}),
         (dict[str, Any], {"a": [True, 1, "1", None]}, {"a": [True, 1, "1", None]}),
     ],
 )

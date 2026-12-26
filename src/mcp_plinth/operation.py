@@ -94,6 +94,19 @@ def _without_unset(hint: Any) -> Any:
     return hint
 
 
+def _inner(got: Any, name: str) -> Any:
+    """What the object `got` has for `name` in the input, which may be the alias of a field."""
+    if isinstance(got, dict):
+        return got.get(name)
+    fields = getattr(type(got), "__pydantic_fields__", {})
+    field = next((f for f, info in fields.items() if info.validation_alias == name), name)
+    return getattr(got, field, None)
+
+
+def _plain(got: Any) -> Any:
+    return got.value if isinstance(got, Enum) else got
+
+
 def _confused(sent: Any, got: Any, path: tuple[str | int, ...] = ()) -> Iterator[InitErrorDetails]:
     """Errors for each true that was taken for 1, or 0 for false, and the other way round.
 
@@ -101,13 +114,18 @@ def _confused(sent: Any, got: Any, path: tuple[str | int, ...] = ()) -> Iterator
     """
     if isinstance(sent, dict):
         for name, value in sent.items():
-            inner = got.get(name) if isinstance(got, dict) else getattr(got, name, None)
-            yield from _confused(value, inner, (*path, name))
+            yield from _confused(value, _inner(got, name), (*path, name))
     elif isinstance(sent, list) and isinstance(got, list | tuple):
         for index, (value, inner) in enumerate(zip(sent, got, strict=False)):
             yield from _confused(value, inner, (*path, index))
+    elif isinstance(sent, list) and isinstance(got, set | frozenset):
+        # A set has no order, so its items are found by value. Only 0 and 1 can be confused.
+        doubtful = {value: value for item in got if (value := _plain(item)) in (0, 1)}
+        for index, value in enumerate(sent):
+            if value in (0, 1):
+                yield from _confused(value, doubtful.get(value), (*path, index))
     else:
-        taken = got.value if isinstance(got, Enum) else got
+        taken = _plain(got)
         if sent == taken and isinstance(sent, bool) is not isinstance(taken, bool):
             is_bool = isinstance(sent, bool)
             wanted = "a number, not true or false" if is_bool else "true or false, not a number"

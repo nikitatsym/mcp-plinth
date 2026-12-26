@@ -68,8 +68,11 @@ if __name__ == "__main__":
   `NoteList` in its group; in the group `ROOT` a function is a tool of its own.
   Operations made from data go to `server.add(Operation(...))`.
 - **Parameters** are validated before the operation runs, and an unknown one is
-  an error. Types are strict. The default `UNSET` tells an omitted parameter
-  from null, `false`, `0` and empty values.
+  an error. The default `UNSET` tells an omitted parameter from null, `false`,
+  `0` and empty values.
+- **Types** are strict, with one gap: a `Literal` or an enum can take `true` for 1
+  or `false` for 0, and the other way round, in rare shapes such as a `RootModel`,
+  an object inside a `set` or an alias in a `TypedDict`.
 - **Blocking operations** run in a worker thread, async ones on the event loop.
 - **Tests** open an MCP session in their own process with
   `mcp_plinth.testing.connect(server, client)`.
