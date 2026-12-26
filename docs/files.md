@@ -47,6 +47,8 @@ operation.
   first.
 - The file is closed when the operation ends. An async operation must not leave
   it to a thread that outlives it.
+- Cancelling a call does not stop a blocking operation: it may still read the
+  file and finish its write.
 - `InputFile` may be nested or optional, also in a model made from data. It does
   not work in `ROOT`, because `upload` needs a group.
 - If the service has limits of its own, name the operation that shows them in

@@ -24,13 +24,18 @@ if __name__ == "__main__":
     uvicorn.run(app)
 ```
 
-The gateway calls `http://127.0.0.1:8000/mcp`. The callers reach only `/files/`,
-at `https://files.example.com`.
+Before you start it, set `NOTES_URL` and create `/srv/files`, where the host must
+be able to write. It listens only on this machine: the gateway calls
+`http://127.0.0.1:8000/mcp`, and a proxy has to pass
+`https://files.example.com/files/` on to `http://127.0.0.1:8000/files/`. The
+callers reach nothing else.
 
 ## Servers
 
 - A server for hosts has `mcp`, `Settings`, `client_var` and one `*Client` in
   `__all__`, as the one in the README.
+- Nothing calls the `check()` of a client here, unlike in `main`. A host that
+  should not start without its services calls it itself.
 - A host that serves several instances of a server sets its `client_var` around
   each request.
 - `require_bearer_token(app, token)` wraps any ASGI application and asks for a
@@ -65,7 +70,8 @@ at `https://files.example.com`.
 | Status | Why |
 | --- | --- |
 | 401 | without the right token |
-| 404 | an unknown or expired link |
+| 404 | an unknown or expired link, or one for the other direction |
 | 409 | the link has a file already |
 | 413 | the file is over its limit |
+| 500 | a crash: it is reported, the caller is not told what failed |
 | 507 | no room for it among the others |

@@ -10,8 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
-# Git URLs. All hosted servers share one installation, so the tests of their default branches gate
-# a release.
+# Git URLs. The tests of these default branches gate a release. It reaches all hosted servers, as
+# they share one installation, but those that are not listed here are not tested with it.
 CONSUMERS = ["https://github.com/nikitatsym/gitea-mcp.git"]
 
 # Not the name that the containers of a working copy have: those must survive the cleanup.

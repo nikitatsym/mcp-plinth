@@ -39,7 +39,8 @@ Typical answers:
   wait.
 - `result` may be out of date if the answer has a `poll_error`.
 - A failed `enrich` does not lose the `result`: the answer has the error in
-  `enrichment_error`, and what was fetched before it in `enrichment`.
+  `enrichment_error`, and what was fetched before it in `enrichment`. If the time
+  runs out during `enrich`, there is no `enrichment`.
 - `hint=` replaces the text for the agent, for instance to say that there was
   nothing to wait for.
 - Name the operation in the description of its group, as `$ExportWait`.

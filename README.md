@@ -36,7 +36,7 @@ class NotesClient:
         return response.json()
 
     def check(self) -> Any:
-        """Called before serving; raises if the service does not answer."""
+        """Raises if the service does not answer. `main` calls it before serving."""
         return self.get("/version")
 
 
@@ -62,7 +62,8 @@ if __name__ == "__main__":
     main()
 ```
 
-`NOTES_URL=https://notes.example.com python notes_mcp.py` serves it over stdio.
+Put the address of a running service into `NOTES_URL` and start
+`python notes_mcp.py`: it asks the service for `/version`, then serves over stdio.
 
 - **Operations** are registered before `server.build()`. `note_list` becomes
   `NoteList` in its group; in the group `ROOT` a function is a tool of its own.
@@ -87,8 +88,9 @@ More: [files](https://github.com/nikitatsym/mcp-plinth/blob/main/docs/files.md),
 `--http` serves at `http://127.0.0.1:8000/mcp`; `--host` and `--port` change
 that. Who may call depends on the environment variable `MCP_BEARER_TOKEN`:
 
-- Without it, only programs on this machine. The server refuses a `--host` that
-  others can reach, and requests that a web site makes through a browser.
+- Without it, only programs on this machine. The server refuses any `--host` but
+  `127.0.0.1`, `localhost` and `::1`, and requests with a foreign `Host` or
+  `Origin`, such as those that a web site makes through a browser.
 - With it, whoever sends `Authorization: Bearer <token>`, also through a proxy.
   From another machine use HTTPS: over plain HTTP anyone on the way can read
   the token.
@@ -97,6 +99,6 @@ that. Who may call depends on the environment variable `MCP_BEARER_TOKEN`:
 
 ```
 ./dev.py check       # ruff, mypy --strict, tackbox, pytest
-./dev.py consumers   # tests of the servers that use the library; needs Docker and port 3000
+./dev.py consumers   # tests of the servers listed in it; needs Docker and port 3000
 ./dev.py hook        # install the pre-commit gate
 ```
