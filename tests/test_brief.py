@@ -64,7 +64,7 @@ async def test_many_opening_tags_do_not_block_a_list() -> None:
         ("no tag", "must contain a <brief>summary</brief> of at most 5 characters"),
         ("", "must contain a <brief>summary</brief> of at most 5 characters"),
         ("<brief> </brief>", "must contain a <brief>summary</brief> of at most 5 characters"),
-        ("<brief>123456</brief>", "the <brief> has 6 characters, at most 5 are taken"),
+        ("<brief>123456</brief>", "the <brief> has 6 characters, at most 5 are allowed"),
     ],
 )
 async def test_a_text_without_a_short_summary_is_refused(

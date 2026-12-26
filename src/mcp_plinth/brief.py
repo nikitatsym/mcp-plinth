@@ -13,7 +13,7 @@ _DEFAULT: Final = 100
 
 
 def brief_max() -> int:
-    """The most characters of a summary, from `MCP_BRIEF_MAX`; 0 if no text needs one."""
+    """The most characters of a one-line summary, from `MCP_BRIEF_MAX`; 0 if no text needs one."""
     value = os.environ.get(_VARIABLE, str(_DEFAULT))
     if not value.isdecimal():
         raise RuntimeError(f"{_VARIABLE} must be a whole number, 0 or greater, not {value!r}")
@@ -23,7 +23,7 @@ def brief_max() -> int:
 def brief_of(text: str | None) -> str | None:
     """The summary in `text` as one line, or None if there is none.
 
-    One over the limit is cut to it, or to 100 characters if the limit is 0, and ends in `...`.
+    One over the limit is cut to that many characters, or to 100 if the limit is 0, plus `...`.
     """
     summary = _summary(text or "")
     longest = brief_max() or _DEFAULT
@@ -34,7 +34,7 @@ def with_brief(description: str) -> FieldInfo:
     """Demand a summary in a text parameter: `Annotated[str, with_brief("The text.")]`.
 
     It takes the place of `Field(description=...)`, and adds to `description` what the caller has
-    to write. An omitted parameter and null pass.
+    to write. Only a text is checked: a default lets the caller omit it, `| None` pass null.
     """
     longest = brief_max()
     told = "Lists show the <brief>summary</brief> in it, if there is one."
@@ -67,7 +67,7 @@ def _checked(longest: int, text: str | None) -> str | None:
     if length > longest:
         raise PydanticCustomError(
             "long_brief",
-            "the <brief> has {length} characters, at most {longest} are taken",
+            "the <brief> has {length} characters, at most {longest} are allowed",
             {"length": length, "longest": longest},
         )
     return text

@@ -30,14 +30,17 @@ def note_latest() -> list[dict[str, Any]]:
 ```
 
 - `with_brief` refuses a text without a summary, or with an empty or a too long
-  one, before the operation runs. `help` and `schema` tell what to write. An
-  omitted parameter and null pass.
-- `brief_of` returns the summary as one line, or `None`. It takes plain text: if
-  the service has a document format, get the text out of it first.
-- `MCP_BRIEF_MAX` is the most characters of a summary, 100 by default. With 0 no
-  text needs one, but lists still show those that are there.
-- A person may write a longer summary in the service. Lists cut it to the limit,
-  or with 0 to 100 characters, and it ends in `...`.
+  one, before the operation runs. `help` and `schema` tell what to write.
+- The `text` above is required. To let the caller omit it, give it a default, and
+  to let null through, a type with `| None`:
+  `text: Annotated[str | None | Unset, with_brief("...")] = UNSET`.
+- `brief_of` returns the first summary as one line, or `None`. It takes plain
+  text: if the service has a document format, get the text out of it first.
+- `MCP_BRIEF_MAX` is the most characters of a summary, counted in this one line,
+  100 by default. With 0 no text needs one, but lists still show those that are
+  there.
+- A person may write a longer summary in the service. Lists show as many
+  characters of it as the limit allows, or 100 with 0, and then `...`.
 - The limit is for all servers of a process, as they show it in `help` and
   `schema`. `with_brief` reads it when the operation is defined.
 - `brief_max()` returns the limit, for instance to make a parameter required only
