@@ -99,7 +99,6 @@ that. Who may call depends on the environment variable `MCP_BEARER_TOKEN`:
 ## Development
 
 ```
-./dev.py check       # ruff, mypy --strict, tackbox, pytest
-./dev.py consumers   # tests of the servers listed in it; needs Docker and port 3000
-./dev.py hook        # install the pre-commit gate
+./dev.py check   # ruff, mypy --strict, tackbox, pytest
+./dev.py hook    # install the pre-commit gate
 ```
