@@ -14,7 +14,7 @@ def report_crashes() -> None:
         tackbox_report.dsn_from_env(),
         silent_missing=True,
         # In a host, the frames hold the credentials of all its services.
-        include_local_variables=False,
+        data_collection={"stack_frame_variables": False},
         before_send=lambda event, _: _redacted(event),
     )
 
