@@ -12,7 +12,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dependencies = [
     "anyio>=4.10",
-    "httpx2>=2.10",
+    "httpx2>=2.18.4",
     "mcp>=2.2,<3",
     "pydantic>=2.12",
     # Not imported: tackbox-report passes our `data_collection` on to it.

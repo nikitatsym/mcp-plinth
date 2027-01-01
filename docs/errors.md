@@ -12,12 +12,22 @@ wrong setup:
 | The log gets | the message, or only the names of wrong parameters | the traceback |
 | GlitchTip gets | nothing | an event |
 
-- To refuse a call, raise `mcp_plinth.ToolError`. A `ValueError` is a crash,
-  because Python raises it for a broken answer of the service too. Only a
-  Pydantic validator of a parameter refuses with `ValueError`.
-- An `APIError` with a status of 200 is a crash: the service broke its contract.
-- `error_text(exc)` is the text that the agent would get, for an operation that
-  returns a part of the answer along with an error.
+- To refuse a call, raise `mcp_plinth.ToolError`. A `ValueError` in an operation
+  counts as a crash. In a Pydantic parameter validator it rejects the input.
+- Use `error_text(exc)` to include the error the agent would see alongside a
+  partial result.
+
+## HTTP errors
+
+[APIClient](server.md#connect-a-service) checks the status before returning a
+response. If the service replies with status 503 and the text `maintenance`,
+the agent gets `API 503 GET /notes: maintenance`. The client includes up to
+16 KiB of the error body. For a redirect with a `Location` it reports the
+destination without the query or fragment instead.
+
+An `APIError` with status 200 counts as a crash. For example, `client.get()`
+expects JSON but may receive an HTML login page. An empty body is allowed
+unless `client.parse()` requires a specific type.
 
 ## Credentials
 

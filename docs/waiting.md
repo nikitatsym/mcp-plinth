@@ -2,9 +2,8 @@
 
 Part of [mcp-plinth](../README.md).
 
-`wait_until_done` holds a call until a job in the service ends, so that the agent
-does not poll. To try it, add this to the server from the README, above
-`mcp = server.build()`:
+`wait_until_done` polls the service on the agent's behalf. To wait for an export,
+add this to [the notes server](server.md) before `mcp = server.build()`:
 
 ```python
 from mcp_plinth import wait_until_done
@@ -35,15 +34,16 @@ Typical answers:
 - The default limit of 9 minutes is for a gateway that drops a call after 10.
 - Nothing is kept between calls. The parameters must identify the job in the
   service, so that the call can be repeated, even after a restart of the server.
-- Give the HTTP client a timeout: a blocking `poll` or `enrich` may outlive the
-  wait.
+- A blocking `poll` or `enrich` may outlive the wait. Keep a timeout on the
+  HTTP client. `APIClient` defaults to 30 seconds per network operation.
 - `result` may be out of date if the answer has a `poll_error`.
 - A failed `enrich` does not lose the `result`: the answer has the error in
   `enrichment_error`, and what was fetched before it in `enrichment`. If the time
   runs out during `enrich`, there is no `enrichment`.
 - `hint=` replaces the text for the agent, for instance to say that there was
   nothing to wait for.
-- Name the operation in the description of its group, as `$ExportWait`.
+- To tell the agent when to use the operation, add `Use $ExportWait to wait for
+  an export.` to the `notes_read` group description.
 
 The docstring of `wait_until_done` has the rest: which failures are retried, and
 what each function may do.

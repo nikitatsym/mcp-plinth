@@ -3,6 +3,7 @@
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .brief import brief_max, brief_of, with_brief
+from .client import APIClient
 from .errors import APIError, error_text, redact
 from .files import InputFile, LocalFiles, use_files
 from .http import require_bearer_token
@@ -15,6 +16,7 @@ from .waits import wait_until_done
 __all__ = [
     "ROOT",
     "UNSET",
+    "APIClient",
     "APIError",
     "Client",
     "FileLinks",

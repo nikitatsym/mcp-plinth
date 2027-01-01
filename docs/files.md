@@ -2,29 +2,25 @@
 
 Part of [mcp-plinth](../README.md).
 
-A parameter of type `InputFile` takes a file, and `server.save_file` returns one.
-To try both, add this to the server from the README, above
-`mcp = server.build()`:
+To copy a PDF between notes, call `NoteFile` and pass the returned `file` and,
+if present, `token` as the fields of `NoteAttach`'s `attachment`. Add both
+operations to [the notes server](server.md) before `mcp = server.build()`:
 
 ```python
 from mcp_plinth import InputFile
-
-write = server.group("notes_write", 'Change notes, see notes_write(operation="$help").')
 
 
 @server.op(write)
 def note_attach(note_id: int, attachment: InputFile) -> Any:
     """Attach a file to a note."""
     files = {"file": (attachment.name, attachment.file)}
-    response = server.get_client().http.post(f"/notes/{note_id}/files", files=files)
-    return response.raise_for_status().json()
+    return server.get_client().post(f"/notes/{note_id}/files", files=files)
 
 
 @server.op(read)
 def note_file(file_id: int) -> dict[str, Any]:
-    """Get an attached file."""
-    with server.get_client().http.stream("GET", f"/files/{file_id}") as response:
-        response.raise_for_status()
+    """Get an attached PDF."""
+    with server.get_client().stream("GET", f"/files/{file_id}") as response:
         return server.save_file(f"{file_id}.pdf", response.iter_bytes())
 ```
 
@@ -56,10 +52,10 @@ operation.
 
 ## Returning a file
 
-- `save_file` blocks while it reads the chunks, so call it from a blocking
-  operation. Check the status of the response first, or an error page becomes
-  the file.
-- With stdio the server does not remove the files it returned: the system cleans
-  its temporary directory.
+- `save_file` blocks while it reads the chunks. Call it from a synchronous
+  operation inside the `with` block. `APIClient.stream` checks the status before
+  entering the block. With another client, check it before saving or you may
+  save an error page as the file.
+- Over stdio, the server leaves the files it returns in a temporary directory.
 
 In tests, choose where files are with `use_files(LocalFiles(tmp_path))`.

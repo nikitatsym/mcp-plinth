@@ -2,9 +2,9 @@
 
 Part of [mcp-plinth](../README.md).
 
-A host serves the `mcp` of one or more servers from its own process. This one,
-`host.py`, serves the server from the README and its files behind a gateway on
-the same machine:
+A host runs one or more MCP servers in its own process. Save this as `host.py`
+next to [notes_mcp.py](server.md). It serves the notes server and its
+[files](files.md) behind a gateway on the same machine:
 
 ```python
 from pathlib import Path
@@ -32,10 +32,10 @@ callers reach nothing else.
 
 ## Servers
 
-- A server for hosts has `mcp`, `Settings`, `client_var` and one `*Client` in
-  `__all__`, as the one in the README.
-- Nothing calls the `check()` of a client here, unlike in `main`. A host that
-  should not start without its services calls it itself.
+- Export `mcp`, `Settings`, `client_var` and one `*Client` class in `__all__`
+  so a host can load your server.
+- This example bypasses `main()` and its startup check. To require a working
+  service at startup, call the client's `check()` in the host.
 - A host that serves several instances of a server sets its `client_var` around
   each request.
 - `require_bearer_token(app, token)` wraps any ASGI application and asks for a
